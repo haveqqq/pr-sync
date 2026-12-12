@@ -1,0 +1,277 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"testing"
+
+	"github.com/haveqqq/pr-sync/internal/core"
+	"github.com/haveqqq/pr-sync/internal/testsupport"
+)
+
+// swapGH installs a fake gh for the duration of one test.
+func swapGH(t *testing.T, fn func(args ...string) ([]byte, error)) {
+	t.Helper()
+	old := ghRunner
+	ghRunner = testsupport.RunnerFunc(func(_ context.Context, args ...string) ([]byte, error) {
+		return fn(args...)
+	})
+	t.Cleanup(func() { ghRunner = old })
+}
+
+func prViewJSON(author, state, base, head, headOwner string) string {
+	return fmt.Sprintf(`{"number":7,"title":"fixture pr","state":%q,"author":{"login":%q},
+		"baseRefName":%q,"headRefName":%q,"headRepositoryOwner":{"login":%q}}`,
+		state, author, base, head, headOwner)
+}
+
+// simpleGH answers the two commands rebase needs.
+func simpleGH(detail string) func(args ...string) ([]byte, error) {
+	return func(args ...string) ([]byte, error) {
+		switch {
+		case len(args) >= 2 && args[0] == "api" && args[1] == "user":
+			return []byte("tester\n"), nil
+		case len(args) >= 2 && args[0] == "pr" && args[1] == "view":
+			return []byte(detail), nil
+		}
+		return nil, fmt.Errorf("unexpected gh call %v", args)
+	}
+}
+
+func fixtureRefArg() string { return testsupport.Slug() + "#7" }
+
+func TestRunRebaseExitsThreeOnConflict(t *testing.T) {
+	repo := testsupport.NewRepo(t, true)
+	beforeRemote := repo.RemoteFeature(t)
+	swapGH(t, simpleGH(prViewJSON("tester", "OPEN", "main", "feature", "tester")))
+
+	var out, errOut bytes.Buffer
+	code := run([]string{"rebase", fixtureRefArg(), "--repo", repo.Work, "--yes"}, &out, &errOut)
+	if code != exitConflict {
+		t.Fatalf("exit code = %d, want %d\nstdout:\n%s\nstderr:\n%s", code, exitConflict, out.String(), errOut.String())
+	}
+	if !strings.Contains(errOut.String(), "conflict: conflict.txt") {
+		t.Fatalf("stderr did not list the conflicted file:\n%s", errOut.String())
+	}
+	if got := repo.FileContent(t, "conflict.txt"); got != "feature version\n" {
+		t.Fatalf("worktree not restored, conflict.txt = %q", got)
+	}
+	if got := repo.RemoteFeature(t); got != beforeRemote {
+		t.Fatalf("remote changed after a conflicted rebase")
+	}
+}
+
+func TestRunRebaseExitsZeroOnSuccess(t *testing.T) {
+	repo := testsupport.NewRepo(t, false)
+	swapGH(t, simpleGH(prViewJSON("tester", "OPEN", "main", "feature", "tester")))
+
+	var out, errOut bytes.Buffer
+	code := run([]string{"rebase", fixtureRefArg(), "--repo", repo.Work, "--yes"}, &out, &errOut)
+	if code != exitOK {
+		t.Fatalf("exit code = %d, want 0\nstdout:\n%s\nstderr:\n%s", code, out.String(), errOut.String())
+	}
+	if !strings.Contains(out.String(), "git push --force-with-lease origin feature") {
+		t.Fatalf("push step missing:\n%s", out.String())
+	}
+	if got, want := repo.RemoteFeature(t), repo.Commit(t, "feature"); got != want {
+		t.Fatalf("remote = %s, local = %s", got, want)
+	}
+}
+
+func TestRunRebaseRefusesDirtyTree(t *testing.T) {
+	repo := testsupport.NewRepo(t, false)
+	repo.WriteFile(t, "base.txt", "dirty\n")
+	swapGH(t, simpleGH(prViewJSON("tester", "OPEN", "main", "feature", "tester")))
+
+	var out, errOut bytes.Buffer
+	code := run([]string{"rebase", fixtureRefArg(), "--repo", repo.Work, "--yes"}, &out, &errOut)
+	if code != exitFailed {
+		t.Fatalf("exit code = %d, want 1\n%s", code, errOut.String())
+	}
+	if !strings.Contains(errOut.String(), "dirty") {
+		t.Fatalf("stderr = %s", errOut.String())
+	}
+}
+
+func TestRunRebaseDryRunTouchesNothing(t *testing.T) {
+	repo := testsupport.NewRepo(t, false)
+	before := repo.RemoteFeature(t)
+	swapGH(t, simpleGH(prViewJSON("tester", "OPEN", "main", "feature", "tester")))
+
+	var out, errOut bytes.Buffer
+	code := run([]string{"rebase", fixtureRefArg(), "--repo", repo.Work, "--dry-run"}, &out, &errOut)
+	if code != exitOK {
+		t.Fatalf("exit code = %d, want 0\n%s", code, errOut.String())
+	}
+	if got := repo.RemoteFeature(t); got != before {
+		t.Fatalf("dry run pushed")
+	}
+	if !strings.Contains(out.String(), "git rebase origin/main") {
+		t.Fatalf("dry run did not show the rebase:\n%s", out.String())
+	}
+}
+
+func TestRunUsageErrors(t *testing.T) {
+	cases := [][]string{
+		{},
+		{"nope"},
+		{"rebase"},
+		{"rebase", "not-a-ref"},
+		{"status", "extra"},
+	}
+	for _, args := range cases {
+		var out, errOut bytes.Buffer
+		if code := run(args, &out, &errOut); code != exitUsage {
+			t.Errorf("run(%v) = %d, want %d", args, code, exitUsage)
+		}
+	}
+}
+
+// statusGH answers a full status run: search plus one pr view per number.
+func statusGH(t *testing.T, prs []string) func(args ...string) ([]byte, error) {
+	t.Helper()
+	return func(args ...string) ([]byte, error) {
+		switch {
+		case len(args) > 1 && args[0] == "search":
+			items := make([]string, len(prs))
+			for i, n := range prs {
+				items[i] = fmt.Sprintf(`{"number":%s,"title":"pr %s 中文标题很长很长很长很长很长很长很长很长","url":"https://example/%s",
+					"updatedAt":"2026-12-12T10:00:0%sZ","repository":{"nameWithOwner":"acme/widget"}}`, n, n, n, n)
+			}
+			return []byte("[" + strings.Join(items, ",") + "]"), nil
+		case len(args) > 2 && args[0] == "pr" && args[1] == "view":
+			switch args[2] {
+			case "1":
+				return []byte(`{"number":1,"title":"pr 1 中文标题很长很长很长很长很长很长很长很长","url":"u","updatedAt":"2026-12-12T10:00:01Z",
+					"baseRefName":"main","headRefName":"b1","mergeable":"MERGEABLE","mergeStateStatus":"CLEAN",
+					"reviewDecision":"REVIEW_REQUIRED","statusCheckRollup":[{"__typename":"CheckRun","status":"COMPLETED","conclusion":"SUCCESS"}],
+					"author":{"login":"me"},"headRepositoryOwner":{"login":"me"}}`), nil
+			case "2":
+				return []byte(`{"number":2,"title":"pr 2","url":"u","updatedAt":"2026-12-12T10:00:02Z",
+					"baseRefName":"main","headRefName":"b2","mergeable":"CONFLICTING","mergeStateStatus":"DIRTY",
+					"reviewDecision":"","statusCheckRollup":null,
+					"author":{"login":"me"},"headRepositoryOwner":{"login":"me"}}`), nil
+			}
+			return nil, fmt.Errorf("boom for %s", args[2])
+		case len(args) > 1 && args[0] == "api" && strings.Contains(args[1], "/compare/"):
+			return []byte(`{"ahead_by":1,"behind_by":3}`), nil
+		}
+		return nil, fmt.Errorf("unexpected gh call %v", args)
+	}
+}
+
+func TestRunStatusTable(t *testing.T) {
+	swapGH(t, statusGH(t, []string{"1", "2", "3"}))
+	var out, errOut bytes.Buffer
+	if code := run([]string{"status", "--no-color"}, &out, &errOut); code != exitOK {
+		t.Fatalf("exit code = %d\n%s", code, errOut.String())
+	}
+	text := out.String()
+	for _, want := range []string{"REF", "TITLE", "CONFLICT", "CI", "REVIEW", "BEHIND", "UPDATED",
+		"widget#2", "CONFLICT", "widget#1", "3 open PRs:", "could not be fully checked", "widget#3"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("table missing %q:\n%s", want, text)
+		}
+	}
+	// Conflict row must sort above the healthy one.
+	if strings.Index(text, "widget#2") > strings.Index(text, "widget#1") {
+		t.Fatalf("conflicting PR did not sort first:\n%s", text)
+	}
+	// The CJK title is clipped to the title column, not run over the table.
+	if strings.Contains(text, "很长很长很长很长很长很长很长很长") {
+		t.Fatalf("title was not truncated:\n%s", text)
+	}
+	if strings.Contains(text, "\x1b[") {
+		t.Fatalf("--no-color still emitted ANSI:\n%s", text)
+	}
+}
+
+func TestRunStatusJSON(t *testing.T) {
+	swapGH(t, statusGH(t, []string{"1", "2", "3"}))
+	var out, errOut bytes.Buffer
+	if code := run([]string{"status", "--json"}, &out, &errOut); code != exitOK {
+		t.Fatalf("exit code = %d\n%s", code, errOut.String())
+	}
+	var got struct {
+		PRs []struct {
+			Ref      string `json:"ref"`
+			Conflict string `json:"conflict"`
+			Behind   int    `json:"behind"`
+		} `json:"prs"`
+		Errors []struct {
+			Ref   string `json:"ref"`
+			Error string `json:"error"`
+		} `json:"errors"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &got); err != nil {
+		t.Fatalf("invalid JSON: %v\n%s", err, out.String())
+	}
+	if len(got.PRs) != 3 {
+		t.Fatalf("prs = %d", len(got.PRs))
+	}
+	if got.PRs[0].Ref != "acme/widget#2" || got.PRs[0].Conflict != "conflict" {
+		t.Fatalf("first row = %+v", got.PRs[0])
+	}
+	if len(got.Errors) != 1 || !strings.Contains(got.Errors[0].Error, "boom") {
+		t.Fatalf("errors = %+v", got.Errors)
+	}
+}
+
+func TestRunSyncForkDefaultsToDryRun(t *testing.T) {
+	repo := testsupport.NewRepo(t, false)
+	swapGH(t, func(args ...string) ([]byte, error) {
+		if len(args) > 1 && args[0] == "api" && args[1] == "repos/"+testsupport.Slug() {
+			return []byte(`{"name":"testrepo","default_branch":"main","fork":false,"owner":{"login":"testowner"}}`), nil
+		}
+		return nil, fmt.Errorf("unexpected gh call %v", args)
+	})
+	var out, errOut bytes.Buffer
+	code := run([]string{"sync-fork", "--repo", repo.Work}, &out, &errOut)
+	if code != exitFailed {
+		t.Fatalf("non-fork should fail, got %d\n%s", code, errOut.String())
+	}
+	if !strings.Contains(errOut.String(), "not a fork") {
+		t.Fatalf("stderr = %s", errOut.String())
+	}
+}
+
+func TestDisplayWidthAndTruncate(t *testing.T) {
+	if got := displayWidth("abc"); got != 3 {
+		t.Errorf("displayWidth(abc) = %d", got)
+	}
+	if got := displayWidth("中文"); got != 4 {
+		t.Errorf("displayWidth(中文) = %d", got)
+	}
+	if got := truncate("中文中文中文", 5); displayWidth(got) > 5 {
+		t.Errorf("truncate overflowed: %q (%d)", got, displayWidth(got))
+	}
+	if got := truncate("short", 10); got != "short" {
+		t.Errorf("truncate(short) = %q", got)
+	}
+	if got := truncate("a\nb", 10); got != "a b" {
+		t.Errorf("newlines not flattened: %q", got)
+	}
+	if got := pad("ab", 4); got != "ab  " {
+		t.Errorf("pad = %q", got)
+	}
+	if got := pad("abcdef", 4); got != "abcdef" {
+		t.Errorf("pad should not clip: %q", got)
+	}
+}
+
+func TestRenderTableHandlesFailedRows(t *testing.T) {
+	coll := core.Collection{Rows: []core.Row{{
+		Ref: core.Ref{Owner: "o", Repo: "r", Number: 9}, Repo: "o/r", Number: 9,
+		Title: "t", Conflict: core.ConflictUnknown, CI: core.CIUnknown,
+		Review: core.ReviewUnknown, Behind: -1, Error: "gh exploded",
+	}}, Errors: []core.RowError{{Ref: "o/r#9", Error: "gh exploded"}}}
+	var out bytes.Buffer
+	renderTable(&out, coll, false)
+	text := out.String()
+	if !strings.Contains(text, "gh exploded") || !strings.Contains(text, "?") {
+		t.Fatalf("failed row not marked:\n%s", text)
+	}
+}
