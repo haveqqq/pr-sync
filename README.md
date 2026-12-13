@@ -120,8 +120,8 @@ still run so the plan is real:
 
 ```
 $ pr-sync rebase zhukunpenglinyutong/desktop-cc-gui#1628 \
-    --repo C:/Users/Administrator/AppData/Local/Temp/dcg-demo --dry-run
-repo: C:/Users/Administrator/AppData/Local/Temp/dcg-demo (haveqqq/desktop-cc-gui)
+    --repo D:/work/dcg-demo --dry-run
+repo: D:/work/dcg-demo (haveqqq/desktop-cc-gui)
 $ git fetch --no-tags origin v1.3.0
 $ git fetch --no-tags origin fix/codex-native-compact-1623
 $ git checkout -b fix/codex-native-compact-1623 --track origin/fix/codex-native-compact-1623
