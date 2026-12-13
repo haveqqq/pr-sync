@@ -1,5 +1,7 @@
 # pr-sync
 
+English | [简体中文](README.zh-CN.md)
+
 Keep many open pull requests healthy from one terminal.
 
 Eight PRs in flight means eight `gh pr view` calls to answer the same four
