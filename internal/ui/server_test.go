@@ -127,7 +127,12 @@ func TestIndexServesEmbeddedOfflinePage(t *testing.T) {
 		t.Fatalf("Content-Type = %q", ct)
 	}
 	body := rec.Body.String()
-	for _, want := range []string{"<!doctype html>", "pr-sync", "/api/status", "/api/refresh", "prefers-color-scheme"} {
+	for _, want := range []string{
+		"<!doctype html>", "pr-sync", "/api/status", "/api/refresh", "prefers-color-scheme",
+		// Bilingual UI: the embedded translation table and the 中文 / EN switch.
+		`id="i18n"`, `data-lang="zh"`, `data-lang="en"`, `aria-pressed`,
+		"localStorage", "navigator.language",
+	} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("page missing %q", want)
 		}

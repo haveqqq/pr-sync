@@ -5,6 +5,108 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
 <title>pr-sync</title>
+<script type="application/json" id="i18n">
+{
+  "en": {
+    "refresh": "Refresh",
+    "refreshing": "Refreshing…",
+    "refreshTitle": "Collect now",
+    "summaryAria": "Summary",
+    "listAria": "Open pull requests",
+    "empty": "No open pull requests.",
+    "noscript": "pr-sync ui needs JavaScript to load status from /api/status.",
+    "langGroupAria": "Interface language",
+    "langToZh": "Switch to Chinese",
+    "langToEn": "Switch to English",
+    "langZh": "中文",
+    "langEn": "EN",
+    "updated": "Updated {time}",
+    "rowUpdated": "updated {time}",
+    "justNow": "just now",
+    "minutesAgo": "{n}m ago",
+    "hoursAgo": "{n}h ago",
+    "daysAgo": "{n}d ago",
+    "noTitle": "(no title)",
+    "unverified": "unverified",
+    "chip.open": "Open",
+    "chip.conflict": "Conflict",
+    "chip.ci_failing": "CI failing",
+    "chip.changes_requested": "Changes requested",
+    "chip.behind": "Behind",
+    "chip.waiting": "Waiting",
+    "chip.unverified": "Unverified",
+    "conflict.conflict": "CONFLICT",
+    "conflict.ok": "no conflict",
+    "conflict.unknown": "conflict ?",
+    "ci.failing": "CI fail",
+    "ci.pending": "CI running",
+    "ci.green": "CI pass",
+    "ci.none": "no CI",
+    "ci.unknown": "CI ?",
+    "review.changes": "changes requested",
+    "review.approved": "approved",
+    "review.required": "review required",
+    "review.none": "no review",
+    "review.unknown": "review ?",
+    "behind.n": "behind {n}",
+    "behind.ok": "up to date",
+    "behind.unknown": "behind ?",
+    "checksSummary": "CI checks ({n})",
+    "collectFailed": "gh collection failed: {err}",
+    "unreachable": "Cannot reach pr-sync: {err}",
+    "invalidResponse": "invalid response (HTTP {status})"
+  },
+  "zh": {
+    "refresh": "刷新",
+    "refreshing": "刷新中…",
+    "refreshTitle": "立即采集",
+    "summaryAria": "汇总",
+    "listAria": "待合并的 Pull Request",
+    "empty": "没有待合并的 Pull Request。",
+    "noscript": "pr-sync ui 需要 JavaScript 才能从 /api/status 加载状态。",
+    "langGroupAria": "界面语言",
+    "langToZh": "切换到中文",
+    "langToEn": "切换到英文",
+    "langZh": "中文",
+    "langEn": "EN",
+    "updated": "更新于 {time}",
+    "rowUpdated": "更新 {time}",
+    "justNow": "刚刚",
+    "minutesAgo": "{n} 分钟前",
+    "hoursAgo": "{n} 小时前",
+    "daysAgo": "{n} 天前",
+    "noTitle": "(无标题)",
+    "unverified": "无法验证",
+    "chip.open": "待处理",
+    "chip.conflict": "冲突",
+    "chip.ci_failing": "CI 失败",
+    "chip.changes_requested": "待修改",
+    "chip.behind": "落后",
+    "chip.waiting": "等待中",
+    "chip.unverified": "未验证",
+    "conflict.conflict": "冲突",
+    "conflict.ok": "无冲突",
+    "conflict.unknown": "冲突未知",
+    "ci.failing": "CI 失败",
+    "ci.pending": "CI 运行中",
+    "ci.green": "CI 通过",
+    "ci.none": "未配置 CI",
+    "ci.unknown": "CI 未知",
+    "review.changes": "已请求修改",
+    "review.approved": "已批准",
+    "review.required": "需要评审",
+    "review.none": "未评审",
+    "review.unknown": "评审未知",
+    "behind.n": "落后 {n}",
+    "behind.ok": "已同步",
+    "behind.unknown": "落后未知",
+    "checksSummary": "CI 检查（{n}）",
+    "collectFailed": "gh 采集失败：{err}",
+    "unreachable": "无法连接 pr-sync：{err}",
+    "invalidResponse": "响应无效（HTTP {status}）"
+  }
+}
+</script>
 <style>
 *, *::before, *::after { box-sizing: border-box; }
 :root {
@@ -62,6 +164,16 @@ button {
 button:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
 button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 button:disabled { opacity: 0.6; cursor: progress; }
+.lang { display: inline-flex; background: var(--panel); }
+.lang button { border-radius: 0; padding: 4px 9px; font-size: 12.5px; }
+.lang button:first-child { border-radius: 7px 0 0 7px; }
+.lang button:last-child { border-radius: 0 7px 7px 0; }
+.lang button + button { border-left: 0; }
+.lang button[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: #ffffff; }
+.lang button[aria-pressed="true"]:hover:not(:disabled) { border-color: var(--accent); color: #ffffff; }
+@media (prefers-color-scheme: dark) {
+  .lang button[aria-pressed="true"], .lang button[aria-pressed="true"]:hover:not(:disabled) { color: #0d1117; }
+}
 .chips { display: grid; grid-template-columns: repeat(auto-fit, minmax(104px, 1fr)); gap: 8px; }
 .chip {
   background: var(--panel); border: 1px solid var(--border); border-radius: 10px;
@@ -163,20 +275,31 @@ a.check-name:hover { text-decoration: underline; color: var(--accent); }
     <h1>pr-sync</h1>
     <div class="actions">
       <span id="updated" class="updated" aria-live="polite"></span>
-      <button id="refresh" type="button" title="Collect now">Refresh</button>
+      <button id="refresh" type="button" data-i18n-title="refreshTitle">Refresh</button>
+      <div class="lang" role="group" data-i18n-aria="langGroupAria">
+        <button type="button" data-lang="zh" data-i18n="langZh" data-i18n-title="langToZh" aria-pressed="false"></button>
+        <button type="button" data-lang="en" data-i18n="langEn" data-i18n-title="langToEn" aria-pressed="false"></button>
+      </div>
     </div>
   </div>
-  <div id="chips" class="chips" aria-label="Summary"></div>
+  <div id="chips" class="chips" data-i18n-aria="summaryAria"></div>
   <div id="banner" class="banner" role="alert" hidden></div>
 </header>
 <main>
-  <div id="empty" class="empty" hidden>No open pull requests.</div>
-  <ul id="list" class="list" aria-label="Open pull requests"></ul>
+  <div id="empty" class="empty" hidden data-i18n="empty"></div>
+  <ul id="list" class="list" data-i18n-aria="listAria"></ul>
 </main>
-<noscript><p class="noscript">pr-sync ui needs JavaScript to load status from /api/status.</p></noscript>
+<noscript><p class="noscript" data-i18n="noscript">pr-sync ui needs JavaScript to load status from /api/status.</p></noscript>
 <script>
 (function () {
   'use strict';
+
+  var LANG_KEY = 'pr-sync.lang';
+  var ATTR_TEXT = 'data-i18n';
+  var ATTR_TITLE = 'data-i18n-title';
+  var ATTR_ARIA = 'data-i18n-aria';
+
+  var I18N = JSON.parse(document.getElementById('i18n').textContent);
 
   var chipsEl = document.getElementById('chips');
   var listEl = document.getElementById('list');
@@ -184,21 +307,76 @@ a.check-name:hover { text-decoration: underline; color: var(--accent); }
   var bannerEl = document.getElementById('banner');
   var updatedEl = document.getElementById('updated');
   var refreshBtn = document.getElementById('refresh');
+  var langBtns = document.querySelectorAll('[data-lang]');
 
+  var currentLang = 'en';
+  var lastData = null;
+  var lastBanner = null;
   var intervalMs = 30000;
   var pollTimer = null;
   var busy = false;
   var hasLoaded = false;
 
   var CHIPS = [
-    { key: 'open', label: 'Open', tone: 'neutral' },
-    { key: 'conflict', label: 'Conflict', tone: 'bad' },
-    { key: 'ci_failing', label: 'CI failing', tone: 'bad' },
-    { key: 'changes_requested', label: 'Changes requested', tone: 'warn' },
-    { key: 'behind', label: 'Behind', tone: 'warn' },
-    { key: 'waiting', label: 'Waiting', tone: 'neutral' },
-    { key: 'unverified', label: 'Unverified', tone: 'bad', optional: true }
+    { key: 'open', label: 'chip.open', tone: 'neutral' },
+    { key: 'conflict', label: 'chip.conflict', tone: 'bad' },
+    { key: 'ci_failing', label: 'chip.ci_failing', tone: 'bad' },
+    { key: 'changes_requested', label: 'chip.changes_requested', tone: 'warn' },
+    { key: 'behind', label: 'chip.behind', tone: 'warn' },
+    { key: 'waiting', label: 'chip.waiting', tone: 'neutral' },
+    { key: 'unverified', label: 'chip.unverified', tone: 'bad', optional: true }
   ];
+
+  // t looks a key up in the current language, falling back to English and then
+  // to the key itself, and fills {name} placeholders from params.
+  function t(key, params) {
+    var table = I18N[currentLang] || I18N.en;
+    var text = table[key];
+    if (text === undefined) text = I18N.en[key];
+    if (text === undefined) text = key;
+    if (params) {
+      Object.keys(params).forEach(function (name) {
+        text = text.split('{' + name + '}').join(String(params[name]));
+      });
+    }
+    return text;
+  }
+
+  function detectLang() {
+    var saved = null;
+    try { saved = localStorage.getItem(LANG_KEY); } catch (e) { saved = null; }
+    if (saved && I18N[saved]) return saved;
+    return /^zh/i.test(navigator.language || '') ? 'zh' : 'en';
+  }
+
+  function applyLang(lang) {
+    currentLang = I18N[lang] ? lang : 'en';
+    try { localStorage.setItem(LANG_KEY, currentLang); } catch (e) { /* private mode */ }
+    document.documentElement.lang = currentLang === 'zh' ? 'zh-CN' : 'en';
+    for (var i = 0; i < langBtns.length; i++) {
+      langBtns[i].setAttribute('aria-pressed', String(langBtns[i].getAttribute('data-lang') === currentLang));
+    }
+    var nodes = document.querySelectorAll('[' + ATTR_TEXT + ']');
+    for (var j = 0; j < nodes.length; j++) nodes[j].textContent = t(nodes[j].getAttribute(ATTR_TEXT));
+    nodes = document.querySelectorAll('[' + ATTR_TITLE + ']');
+    for (var k = 0; k < nodes.length; k++) nodes[k].setAttribute('title', t(nodes[k].getAttribute(ATTR_TITLE)));
+    nodes = document.querySelectorAll('[' + ATTR_ARIA + ']');
+    for (var m = 0; m < nodes.length; m++) nodes[m].setAttribute('aria-label', t(nodes[m].getAttribute(ATTR_ARIA)));
+    refreshBtn.textContent = t(busy ? 'refreshing' : 'refresh');
+    // apply() would clear the banner, so keep the pending one across the swap.
+    var pendingBanner = lastBanner;
+    if (lastData) apply(lastData);
+    if (pendingBanner) showBanner(pendingBanner[0], pendingBanner[1]);
+  }
+
+  // errKey throws an error that carries a translation key and its params, so
+  // the banner can be re-rendered when the language changes.
+  function errKey(key, params) {
+    var err = new Error(key);
+    err.key = key;
+    err.params = params;
+    return err;
+  }
 
   function el(tag, className, text) {
     var node = document.createElement(tag);
@@ -213,12 +391,12 @@ a.check-name:hover { text-decoration: underline; color: var(--accent); }
 
   function relTime(date, now) {
     var sec = Math.max(0, Math.floor((now - date.getTime()) / 1000));
-    if (sec < 60) return 'just now';
+    if (sec < 60) return t('justNow');
     var min = Math.floor(sec / 60);
-    if (min < 60) return min + 'm ago';
+    if (min < 60) return t('minutesAgo', { n: min });
     var hr = Math.floor(min / 60);
-    if (hr < 24) return hr + 'h ago';
-    return Math.floor(hr / 24) + 'd ago';
+    if (hr < 24) return t('hoursAgo', { n: hr });
+    return t('daysAgo', { n: Math.floor(hr / 24) });
   }
 
   function absTime(date) { return date.toLocaleString(); }
@@ -226,31 +404,31 @@ a.check-name:hover { text-decoration: underline; color: var(--accent); }
   function badge(tone, text) { return el('span', 'badge t-' + tone, text); }
 
   function conflictBadge(v) {
-    if (v === 'conflict') return badge('bad', 'CONFLICT');
-    if (v === 'ok') return badge('ok', 'no conflict');
-    return badge('neutral', 'conflict ?');
+    if (v === 'conflict') return badge('bad', t('conflict.conflict'));
+    if (v === 'ok') return badge('ok', t('conflict.ok'));
+    return badge('neutral', t('conflict.unknown'));
   }
 
   function ciBadge(v) {
-    if (v === 'failing') return badge('bad', 'CI fail');
-    if (v === 'pending') return badge('warn', 'CI running');
-    if (v === 'green') return badge('ok', 'CI pass');
-    if (v === 'none') return badge('neutral', 'no CI');
-    return badge('neutral', 'CI ?');
+    if (v === 'failing') return badge('bad', t('ci.failing'));
+    if (v === 'pending') return badge('warn', t('ci.pending'));
+    if (v === 'green') return badge('ok', t('ci.green'));
+    if (v === 'none') return badge('neutral', t('ci.none'));
+    return badge('neutral', t('ci.unknown'));
   }
 
   function reviewBadge(v) {
-    if (v === 'changes') return badge('bad', 'changes requested');
-    if (v === 'approved') return badge('ok', 'approved');
-    if (v === 'required') return badge('warn', 'review required');
-    if (v === 'none') return badge('neutral', 'no review');
-    return badge('neutral', 'review ?');
+    if (v === 'changes') return badge('bad', t('review.changes'));
+    if (v === 'approved') return badge('ok', t('review.approved'));
+    if (v === 'required') return badge('warn', t('review.required'));
+    if (v === 'none') return badge('neutral', t('review.none'));
+    return badge('neutral', t('review.unknown'));
   }
 
   function behindBadge(v) {
-    if (v > 0) return badge('warn', 'behind ' + v);
-    if (v === 0) return badge('ok', 'up to date');
-    return badge('neutral', 'behind ?');
+    if (v > 0) return badge('warn', t('behind.n', { n: v }));
+    if (v === 0) return badge('ok', t('behind.ok'));
+    return badge('neutral', t('behind.unknown'));
   }
 
   function riskOf(r) {
@@ -274,7 +452,7 @@ a.check-name:hover { text-decoration: underline; color: var(--accent); }
 
   function renderChecks(checks) {
     var details = el('details', 'checks');
-    details.appendChild(el('summary', null, 'CI checks (' + checks.length + ')'));
+    details.appendChild(el('summary', null, t('checksSummary', { n: checks.length })));
     var ul = el('ul', 'check-list');
     checks.forEach(function (c) {
       var isStatus = c.__typename === 'StatusContext';
@@ -318,18 +496,18 @@ a.check-name:hover { text-decoration: underline; color: var(--accent); }
       refEl = el('span', 'ref', refText);
     }
     head.appendChild(refEl);
-    if (risk === 'unverified') head.appendChild(badge('bad', 'unverified'));
+    if (risk === 'unverified') head.appendChild(badge('bad', t('unverified')));
     if (r.updated_at) {
       var d = new Date(r.updated_at);
       if (!isNaN(d.getTime())) {
-        var timeEl = el('span', 'time', 'updated ' + relTime(d, Date.now()));
+        var timeEl = el('span', 'time', t('rowUpdated', { time: relTime(d, Date.now()) }));
         timeEl.setAttribute('data-iso', r.updated_at);
         timeEl.title = absTime(d);
         head.appendChild(timeEl);
       }
     }
     li.appendChild(head);
-    li.appendChild(el('div', 'pr-title', r.title || '(no title)'));
+    li.appendChild(el('div', 'pr-title', r.title || t('noTitle')));
 
     var sub = el('div', 'pr-sub');
     if (r.head_branch) sub.appendChild(el('code', 'branch', r.head_branch));
@@ -354,22 +532,26 @@ a.check-name:hover { text-decoration: underline; color: var(--accent); }
       var chip = el('div', 'chip' + (n === 0 ? ' zero' : ''));
       chip.setAttribute('data-tone', n === 0 ? 'neutral' : c.tone);
       chip.appendChild(el('span', 'n', String(n)));
-      chip.appendChild(el('span', 'l', c.label));
+      chip.appendChild(el('span', 'l', t(c.label)));
       chipsEl.appendChild(chip);
     });
   }
 
-  function showBanner(msg) {
-    bannerEl.textContent = msg;
+  // showBanner remembers its key so a language switch can re-render the text.
+  function showBanner(key, params) {
+    lastBanner = [key, params];
+    bannerEl.textContent = t(key, params);
     bannerEl.hidden = false;
   }
 
   function hideBanner() {
+    lastBanner = null;
     bannerEl.hidden = true;
     bannerEl.textContent = '';
   }
 
   function apply(data) {
+    lastData = data;
     hasLoaded = true;
     if (typeof data.interval_seconds === 'number' && data.interval_seconds > 0) {
       intervalMs = Math.max(1000, Math.round(data.interval_seconds * 1000));
@@ -379,7 +561,7 @@ a.check-name:hover { text-decoration: underline; color: var(--accent); }
       if (!isNaN(when.getTime())) {
         updatedEl.setAttribute('data-iso', data.generated_at);
         updatedEl.title = absTime(when);
-        updatedEl.textContent = 'Updated ' + relTime(when, Date.now());
+        updatedEl.textContent = t('updated', { time: relTime(when, Date.now()) });
       }
     }
     var rows = Array.isArray(data.prs) ? data.prs : [];
@@ -387,7 +569,7 @@ a.check-name:hover { text-decoration: underline; color: var(--accent); }
     listEl.replaceChildren();
     rows.forEach(function (r) { listEl.appendChild(renderRow(r)); });
     if (data.error) {
-      showBanner('gh collection failed: ' + data.error);
+      showBanner('collectFailed', { err: data.error });
     } else {
       hideBanner();
     }
@@ -401,8 +583,8 @@ a.check-name:hover { text-decoration: underline; color: var(--accent); }
       var node = nodes[i];
       var d = new Date(node.getAttribute('data-iso'));
       if (isNaN(d.getTime())) continue;
-      if (node === updatedEl) node.textContent = 'Updated ' + relTime(d, now);
-      else node.textContent = 'updated ' + relTime(d, now);
+      if (node === updatedEl) node.textContent = t('updated', { time: relTime(d, now) });
+      else node.textContent = t('rowUpdated', { time: relTime(d, now) });
     }
   }
 
@@ -416,7 +598,7 @@ a.check-name:hover { text-decoration: underline; color: var(--accent); }
     if (busy) return;
     busy = true;
     refreshBtn.disabled = true;
-    refreshBtn.textContent = 'Refreshing\u2026';
+    refreshBtn.textContent = t('refreshing');
     clearTimeout(pollTimer);
     var init = {
       method: (options && options.method) || 'GET',
@@ -425,13 +607,14 @@ a.check-name:hover { text-decoration: underline; color: var(--accent); }
     };
     fetch(url, init)
       .then(function (res) {
-        return res.json().then(function (data) { return data; }, function () {
-          throw new Error('invalid response (HTTP ' + res.status + ')');
+        return res.json().catch(function () {
+          throw errKey('invalidResponse', { status: res.status });
         });
       })
       .then(apply)
       .catch(function (err) {
-        showBanner('Cannot reach pr-sync: ' + (err && err.message ? err.message : String(err)));
+        if (err && err.key) showBanner(err.key, err.params);
+        else showBanner('unreachable', { err: err && err.message ? err.message : String(err) });
         if (!hasLoaded) {
           renderChips({});
           emptyEl.hidden = true;
@@ -440,7 +623,7 @@ a.check-name:hover { text-decoration: underline; color: var(--accent); }
       .then(function () {
         busy = false;
         refreshBtn.disabled = false;
-        refreshBtn.textContent = 'Refresh';
+        refreshBtn.textContent = t('refresh');
         schedule();
       });
   }
@@ -448,6 +631,14 @@ a.check-name:hover { text-decoration: underline; color: var(--accent); }
   refreshBtn.addEventListener('click', function () {
     load('/api/refresh', { method: 'POST' });
   });
+
+  for (var b = 0; b < langBtns.length; b++) {
+    langBtns[b].addEventListener('click', function () {
+      applyLang(this.getAttribute('data-lang'));
+    });
+  }
+
+  applyLang(detectLang());
 
   setInterval(tick, 1000);
   load('/api/status');

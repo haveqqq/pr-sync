@@ -102,6 +102,7 @@ pr-sync ui: http://127.0.0.1:8787 (limit 50, interval 30s) - Ctrl+C to stop
 - `GET /api/status`——JSON 的 `prs` / `errors` 与 `status --json` 同构，额外带 `generated_at`、`summary`、`interval_seconds`。服务端缓存最近一次采集结果：`--interval` 内重复请求不会再次调用 `gh`；`GET /api/status?refresh=1` 强制立即重采。
 - `POST /api/refresh`——强制立即重采（页面上的 Refresh 按钮）。
 - 页面每隔 `--interval` 轮询 `/api/status`，显示上次更新时间，跟随 `prefers-color-scheme` 深浅色，窄屏可用。
+- 中英双语：右上角的 中文 / EN 切换会就地重渲染全部文案（标题、chips、徽章、tooltip、空态、错误条），不重新请求接口，并把选择记在 `localStorage`。首次访问按浏览器语言决定（中文→中文，其余→英文），同时同步 `<html lang>`。文案表以 JSON 内嵌在页面里，仍然零额外请求、零依赖。
 - PR 列表拉取失败（例如 `gh` 未登录）时，`/api/status` 返回 `502` 与 `{"error": "..."}`，页面显示错误；空结果返回 `{"prs": []}` 并显示空态。失败的采集在 `--interval` 内同样被缓存，避免反复打爆 `gh`。
 - `--limit` 语义与 `status` 相同；`--host` / `--port` 指定监听地址（`--port 0` 自动选空闲端口）。采集有内部超时上限，每个请求也有自己的超时。
 - 不做登录鉴权、多用户或任何 PR 操作，设计上只应在回环地址使用。Ctrl+C 优雅退出。
@@ -202,6 +203,6 @@ gofmt -l . && go vet ./...
 | `TestSyncFork*` | dry run 无副作用；apply 快进并推送；非 fork 与已分叉分支被拒绝 |
 | `TestCollect*` | 风险顺序、单 PR 失败隔离、`--json` 形状、`--limit` 透传、`head_branch` / `checks` |
 | `TestSummarize*` | 汇总各档之和等于 open，包含只丢失单项信息的错误行 |
-| `TestUI*`（`internal/ui`） | 离线内嵌页、`/api/status` JSON 与 interval 内缓存、强制刷新、错误/超时路径、并发请求只采集一次 |
+| `TestUI*`（`internal/ui`） | 离线内嵌页、中英文案表（键一致、无未用键、无漏翻硬编码）与 中文 / EN 切换入口、`/api/status` JSON 与 interval 内缓存、强制刷新、错误/超时路径、并发请求只采集一次 |
 | `TestParseUIFlags*` / `TestRunUIServes*` | CLI 参数解析与校验、接假 gh 的真实服务、缓存状态、刷新、优雅退出 |
 | `TestRunRebaseExitsThreeOnConflict` / `ExitsZeroOnSuccess` | 真实 CLI 退出码 |

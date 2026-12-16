@@ -117,6 +117,13 @@ func TestRunUIServesCachesRefreshesAndShutsDown(t *testing.T) {
 	if resp.StatusCode != http.StatusOK || !strings.Contains(string(html), "<!doctype html>") {
 		t.Fatalf("GET / = %d, %d bytes", resp.StatusCode, len(html))
 	}
+	// The page ships its own bilingual switch and translation table, with no
+	// extra assets for the CLI to serve.
+	for _, want := range []string{`id="i18n"`, `data-lang="zh"`, `data-lang="en"`, "localStorage"} {
+		if !strings.Contains(string(html), want) {
+			t.Fatalf("served page missing %q", want)
+		}
+	}
 
 	decode := func(b []byte) struct {
 		PRs []struct {

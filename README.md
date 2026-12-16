@@ -131,6 +131,12 @@ pr-sync ui: http://127.0.0.1:8787 (limit 50, interval 30s) - Ctrl+C to stop
   button).
 - The page polls `/api/status` every `--interval`, shows the last update time,
   follows `prefers-color-scheme`, and stays usable on narrow screens.
+- Bilingual panel: the 中文 / EN switch in the top-right corner re-renders every
+  string in place (title, chips, badges, tooltips, empty state, error banner),
+  without refetching, and remembers the choice in `localStorage`. A first visit
+  follows the browser language (Chinese → Chinese, anything else → English) and
+  `<html lang>` is kept in sync. The translations live in an embedded JSON
+  table, so the page still ships with no extra requests or dependencies.
 - When the PR list cannot be fetched (for example `gh` is not logged in),
   `/api/status` answers `502` with `{"error": "..."}` and the page shows the
   error; an empty result is `{"prs": []}` with an empty state. A failed
@@ -266,6 +272,6 @@ Integration (temporary repos and bare remotes only):
 | `TestSyncFork*` | dry run is a no-op, apply fast-forwards and pushes, non-fork and diverged branch refused |
 | `TestCollect*` | risk order, per-PR failure isolation, `--json` shape, `--limit` pass-through, `head_branch` / `checks` |
 | `TestSummarize*` | summary buckets add up to open, including rows with partial errors |
-| `TestUI*` (`internal/ui`) | offline embedded page, `/api/status` JSON + cache within interval, forced refresh, error/timeout paths, concurrent requests share one collection |
+| `TestUI*` (`internal/ui`) | offline embedded page, bilingual translation table (matching keys, no unused or hardcoded strings) and 中文 / EN toggle wiring, `/api/status` JSON + cache within interval, forced refresh, error/timeout paths, concurrent requests share one collection |
 | `TestParseUIFlags*` / `TestRunUIServes*` | CLI flag parsing and validation, live server with a fake gh, cached status, refresh, graceful shutdown |
 | `TestRunRebaseExitsThreeOnConflict` / `ExitsZeroOnSuccess` | real CLI exit codes |
