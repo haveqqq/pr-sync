@@ -137,6 +137,72 @@ func TestCollectSearchFailureAborts(t *testing.T) {
 	}
 }
 
+func TestCollectRowCarriesHeadBranchAndChecks(t *testing.T) {
+	gh := newFakeGH()
+	gh.json["search prs"] = searchJSON([3]string{"7", "checks detail", "2026-12-12T10:00:00Z"})
+	gh.handlers["pr view"] = func(args []string) ([]byte, error) {
+		return []byte(`{"number":7,"title":"checks detail","url":"https://example/7","updatedAt":"2026-12-12T10:00:00Z",
+			"baseRefName":"main","headRefName":"feat/checks","mergeable":"MERGEABLE","mergeStateStatus":"CLEAN",
+			"reviewDecision":"APPROVED","statusCheckRollup":[
+				{"__typename":"CheckRun","name":"build","status":"COMPLETED","conclusion":"SUCCESS","detailsUrl":"https://example/build"},
+				{"__typename":"CheckRun","name":"test","status":"COMPLETED","conclusion":"FAILURE","detailsUrl":"https://example/test"},
+				{"__typename":"StatusContext","context":"ci/lint","state":"SUCCESS","targetUrl":"https://example/lint"}
+			],
+			"author":{"login":"me"},"headRepositoryOwner":{"login":"acme"}}`), nil
+	}
+	gh.handlers["repos/acme/widget/compare/main...feat/checks"] = func([]string) ([]byte, error) {
+		return []byte(`{"ahead_by":2,"behind_by":1}`), nil
+	}
+
+	coll, err := core.Collect(context.Background(), gh, core.CollectOptions{Limit: 1, Now: time.Now()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(coll.Rows) != 1 {
+		t.Fatalf("rows = %d, want 1", len(coll.Rows))
+	}
+	r := coll.Rows[0]
+	if r.HeadBranch != "feat/checks" {
+		t.Fatalf("HeadBranch = %q, want feat/checks", r.HeadBranch)
+	}
+	if len(r.Checks) != 3 {
+		t.Fatalf("Checks = %d, want 3", len(r.Checks))
+	}
+	if r.Checks[0].Name != "build" || r.Checks[0].DetailsURL != "https://example/build" {
+		t.Fatalf("check 0 = %+v", r.Checks[0])
+	}
+	if r.Checks[1].Name != "test" || r.Checks[1].Conclusion != "FAILURE" {
+		t.Fatalf("check 1 = %+v", r.Checks[1])
+	}
+	if r.Checks[2].Context != "ci/lint" || r.Checks[2].TargetURL != "https://example/lint" {
+		t.Fatalf("check 2 = %+v", r.Checks[2])
+	}
+	if r.CI != core.CIFailing {
+		t.Fatalf("CI = %q, want failing", r.CI)
+	}
+
+	b, err := json.Marshal(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded struct {
+		HeadBranch string `json:"head_branch"`
+		Checks     []struct {
+			Name    string `json:"name"`
+			Context string `json:"context"`
+		} `json:"checks"`
+	}
+	if err := json.Unmarshal(b, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if decoded.HeadBranch != "feat/checks" {
+		t.Fatalf("json head_branch = %q (%s)", decoded.HeadBranch, b)
+	}
+	if len(decoded.Checks) != 3 || decoded.Checks[0].Name != "build" || decoded.Checks[2].Context != "ci/lint" {
+		t.Fatalf("json checks = %+v (%s)", decoded.Checks, b)
+	}
+}
+
 func TestCollectEmpty(t *testing.T) {
 	gh := newFakeGH()
 	gh.json["search prs"] = `[]`

@@ -39,11 +39,16 @@ const (
 )
 
 // Check is one entry of gh's statusCheckRollup: a CheckRun or a StatusContext.
+// CheckRun entries carry Name; StatusContext entries carry Context.
 type Check struct {
-	TypeName   string `json:"__typename"`
-	Status     string `json:"status"`
-	Conclusion string `json:"conclusion"`
-	State      string `json:"state"`
+	TypeName   string `json:"__typename,omitempty"`
+	Name       string `json:"name,omitempty"`
+	Context    string `json:"context,omitempty"`
+	Status     string `json:"status,omitempty"`
+	Conclusion string `json:"conclusion,omitempty"`
+	State      string `json:"state,omitempty"`
+	DetailsURL string `json:"detailsUrl,omitempty"`
+	TargetURL  string `json:"targetUrl,omitempty"`
 }
 
 // CIFromChecks folds individual checks into one verdict. Failing wins over
@@ -82,14 +87,24 @@ func CIFromChecks(checks []Check) CIState {
 	return CIGreen
 }
 
-// CIFromRollup decodes gh's statusCheckRollup field (which may be null).
-func CIFromRollup(raw json.RawMessage) (CIState, error) {
+// ParseRollup decodes gh's statusCheckRollup field (which may be null) into
+// the individual checks. An empty or null rollup yields no checks.
+func ParseRollup(raw json.RawMessage) ([]Check, error) {
 	trimmed := string(raw)
 	if trimmed == "" || trimmed == "null" {
-		return CINone, nil
+		return nil, nil
 	}
 	var checks []Check
 	if err := json.Unmarshal(raw, &checks); err != nil {
+		return nil, err
+	}
+	return checks, nil
+}
+
+// CIFromRollup decodes gh's statusCheckRollup field (which may be null).
+func CIFromRollup(raw json.RawMessage) (CIState, error) {
+	checks, err := ParseRollup(raw)
+	if err != nil {
 		return CIUnknown, err
 	}
 	return CIFromChecks(checks), nil
@@ -123,17 +138,52 @@ func ConflictFrom(mergeable, mergeState string) ConflictState {
 
 // Row is one PR's status line.
 type Row struct {
-	Ref      Ref           `json:"ref"`
-	Repo     string        `json:"repo"`
-	Number   int           `json:"number"`
-	Title    string        `json:"title"`
-	URL      string        `json:"url"`
-	Conflict ConflictState `json:"conflict"`
-	CI       CIState       `json:"ci"`
-	Review   ReviewState   `json:"review"`
-	Behind   int           `json:"behind"` // -1 when unknown
-	Updated  time.Time     `json:"updated_at"`
-	Error    string        `json:"error,omitempty"`
+	Ref        Ref           `json:"ref"`
+	Repo       string        `json:"repo"`
+	Number     int           `json:"number"`
+	Title      string        `json:"title"`
+	URL        string        `json:"url"`
+	HeadBranch string        `json:"head_branch,omitempty"`
+	Conflict   ConflictState `json:"conflict"`
+	CI         CIState       `json:"ci"`
+	Review     ReviewState   `json:"review"`
+	Behind     int           `json:"behind"` // -1 when unknown
+	Updated    time.Time     `json:"updated_at"`
+	Checks     []Check       `json:"checks,omitempty"`
+	Error      string        `json:"error,omitempty"`
+}
+
+// Summary counts rows per risk bucket. The buckets add up to Open.
+type Summary struct {
+	Open       int `json:"open"`
+	Conflict   int `json:"conflict"`
+	CIFailing  int `json:"ci_failing"`
+	Changes    int `json:"changes_requested"`
+	Behind     int `json:"behind"`
+	Waiting    int `json:"waiting"`
+	Unverified int `json:"unverified"`
+}
+
+// Summarize buckets every row by RiskOf.
+func Summarize(rows []Row) Summary {
+	s := Summary{Open: len(rows)}
+	for _, r := range rows {
+		switch RiskOf(r) {
+		case RiskConflict:
+			s.Conflict++
+		case RiskCIFailing:
+			s.CIFailing++
+		case RiskChanges:
+			s.Changes++
+		case RiskBehind:
+			s.Behind++
+		case RiskFailed:
+			s.Unverified++
+		default:
+			s.Waiting++
+		}
+	}
+	return s
 }
 
 // Risk buckets, most urgent first.

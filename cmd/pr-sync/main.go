@@ -9,17 +9,23 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net"
+	"net/http"
 	"os"
+	"os/signal"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/haveqqq/pr-sync/internal/core"
+	"github.com/haveqqq/pr-sync/internal/ui"
 )
 
 const usage = `pr-sync — keep your open pull requests healthy
 
 usage:
   pr-sync status   [--json] [--limit N] [--no-color]
+  pr-sync ui       [--port N] [--host HOST] [--limit N] [--interval 30s]
   pr-sync rebase   <owner/repo#n> [--repo PATH] [--dry-run] [--yes]
   pr-sync sync-fork [--repo PATH] [--branch BRANCH] [--dry-run] [--yes]
 
@@ -48,6 +54,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 	switch args[0] {
 	case "status":
 		return runStatus(ctx, args[1:], stdout, stderr)
+	case "ui":
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		return runUI(ctx, args[1:], stdout, stderr)
 	case "rebase":
 		return runRebase(ctx, args[1:], stdout, stderr)
 	case "sync-fork":
@@ -149,31 +159,120 @@ func renderTable(w io.Writer, coll core.Collection, color bool) {
 }
 
 func summary(coll core.Collection) string {
-	var conflict, ciFail, changes, behind, waiting int
-	for _, r := range coll.Rows {
-		if r.Error != "" {
-			continue
-		}
-		switch core.RiskOf(r) {
-		case core.RiskConflict:
-			conflict++
-		case core.RiskCIFailing:
-			ciFail++
-		case core.RiskChanges:
-			changes++
-		case core.RiskBehind:
-			behind++
-		default:
-			waiting++
-		}
-	}
-	n := len(coll.Rows)
+	s := core.Summarize(coll.Rows)
 	label := "PRs"
-	if n == 1 {
+	if s.Open == 1 {
 		label = "PR"
 	}
 	return fmt.Sprintf("%d open %s: %d conflict · %d CI failing · %d changes requested · %d behind · %d waiting",
-		n, label, conflict, ciFail, changes, behind, waiting)
+		s.Open, label, s.Conflict, s.CIFailing, s.Changes, s.Behind, s.Waiting)
+}
+
+// ---------- ui ----------
+
+type uiOptions struct {
+	Host     string
+	Port     int
+	Limit    int
+	Interval time.Duration
+}
+
+func parseUIFlags(args []string, stderr io.Writer) (uiOptions, error) {
+	fs := flag.NewFlagSet("ui", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	host := fs.String("host", "127.0.0.1", "address to bind")
+	port := fs.Int("port", 8787, "port to listen on (0 picks a free port)")
+	limit := fs.Int("limit", 50, "maximum number of open PRs to inspect")
+	interval := fs.Duration("interval", 30*time.Second, "cache lifetime and page auto-refresh interval")
+	pos, err := parsePermuted(fs, args)
+	if err != nil {
+		return uiOptions{}, err
+	}
+	if len(pos) > 0 {
+		fmt.Fprintf(stderr, "ui takes no positional arguments, got %q\n", pos[0])
+		return uiOptions{}, fmt.Errorf("unexpected positional argument %q", pos[0])
+	}
+	if strings.TrimSpace(*host) == "" {
+		fmt.Fprintln(stderr, "error: --host must not be empty")
+		return uiOptions{}, errors.New("empty host")
+	}
+	if *port < 0 || *port > 65535 {
+		fmt.Fprintf(stderr, "error: --port must be between 0 and 65535, got %d\n", *port)
+		return uiOptions{}, errors.New("port out of range")
+	}
+	if *limit <= 0 {
+		fmt.Fprintf(stderr, "error: --limit must be positive, got %d\n", *limit)
+		return uiOptions{}, errors.New("non-positive limit")
+	}
+	if *interval <= 0 {
+		fmt.Fprintf(stderr, "error: --interval must be positive, got %s\n", *interval)
+		return uiOptions{}, errors.New("non-positive interval")
+	}
+	return uiOptions{Host: *host, Port: *port, Limit: *limit, Interval: *interval}, nil
+}
+
+func runUI(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	opts, err := parseUIFlags(args, stderr)
+	if err != nil {
+		return exitUsage
+	}
+	addr := net.JoinHostPort(opts.Host, fmt.Sprint(opts.Port))
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		fmt.Fprintf(stderr, "error: cannot listen on %s: %v\n", addr, err)
+		return exitFailed
+	}
+
+	srv := ui.NewServer(ui.Options{
+		Collect: func(ctx context.Context) (core.Collection, error) {
+			return core.Collect(ctx, ghRunner, core.CollectOptions{Limit: opts.Limit, Now: time.Now()})
+		},
+		Interval: opts.Interval,
+	})
+	httpSrv := &http.Server{
+		Handler:           srv.Handler(),
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       15 * time.Second,
+		WriteTimeout:      2 * time.Minute, // one collection may take up to the UI request timeout
+		IdleTimeout:       2 * time.Minute,
+	}
+
+	url := "http://" + clickableAddr(opts.Host, ln.Addr())
+	fmt.Fprintf(stdout, "pr-sync ui: %s (limit %d, interval %s) - Ctrl+C to stop\n", url, opts.Limit, opts.Interval)
+
+	serveErr := make(chan error, 1)
+	go func() { serveErr <- httpSrv.Serve(ln) }()
+
+	select {
+	case err := <-serveErr:
+		if err != nil && !errors.Is(err, http.ErrServerClosed) {
+			fmt.Fprintf(stderr, "error: %v\n", err)
+			return exitFailed
+		}
+		return exitOK
+	case <-ctx.Done():
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := httpSrv.Shutdown(shutdownCtx); err != nil {
+			_ = httpSrv.Close()
+		}
+		<-serveErr
+		return exitOK
+	}
+}
+
+// clickableAddr renders the listener address as a host a local browser can
+// open: wildcard bind addresses are shown as loopback.
+func clickableAddr(bindHost string, addr net.Addr) string {
+	host, port, err := net.SplitHostPort(addr.String())
+	if err != nil {
+		return addr.String()
+	}
+	switch bindHost {
+	case "", "0.0.0.0", "::":
+		host = "127.0.0.1"
+	}
+	return net.JoinHostPort(host, port)
 }
 
 // ---------- rebase ----------

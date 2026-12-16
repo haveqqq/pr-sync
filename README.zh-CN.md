@@ -19,7 +19,7 @@ GOPROXY=https://goproxy.cn,direct GOSUMDB=sum.golang.google.cn \
 go install github.com/haveqqq/pr-sync/cmd/pr-sync@latest
 ```
 
-需要先执行过 `gh auth login`。`pr-sync status` 是只读的。
+需要先执行过 `gh auth login`。`pr-sync status` 与 `pr-sync ui` 都是只读的。
 
 ## status
 
@@ -82,6 +82,29 @@ desktop-cc-gui#1628  fix(codex): /compact 走 App Server 原生…  ok        pa
 ```
 
 `behind` 计算不出来时为 `-1`（表格里显示 `?`）。
+
+每行还带有 `head_branch` 与 `checks`（`statusCheckRollup` 的逐项明细：CheckRun 用 `name`，StatusContext 用 `context`，并附带状态与链接），`pr-sync ui` 用它们显示分支名和可展开的 CI 明细。
+
+## ui
+
+```
+pr-sync ui [--port 8787] [--host 127.0.0.1] [--limit 50] [--interval 30s]
+```
+
+在 `status` 同一份采集结果之上提供一个本地只读面板。默认只绑定回环地址，启动时打印可直接点开的地址：
+
+```
+$ pr-sync ui
+pr-sync ui: http://127.0.0.1:8787 (limit 50, interval 30s) - Ctrl+C to stop
+```
+
+- `GET /`——内嵌单页（无 CDN、无框架、离线可用）：顶部是 open / conflict / CI failing / changes requested / behind / waiting 汇总 chips（有查询失败时多一个 unverified），下面按与 `status` 相同的风险顺序（冲突 → CI 失败 → changes → behind → 等待 → unverified）每个 PR 一张卡片。卡片包含 PR 链接、head 分支、冲突/CI/评审/behind 徽章与更新时间；CI checks 可展开查看逐项明细。查询失败的 PR 以 `unverified` 保留并显示错误文本。
+- `GET /api/status`——JSON 的 `prs` / `errors` 与 `status --json` 同构，额外带 `generated_at`、`summary`、`interval_seconds`。服务端缓存最近一次采集结果：`--interval` 内重复请求不会再次调用 `gh`；`GET /api/status?refresh=1` 强制立即重采。
+- `POST /api/refresh`——强制立即重采（页面上的 Refresh 按钮）。
+- 页面每隔 `--interval` 轮询 `/api/status`，显示上次更新时间，跟随 `prefers-color-scheme` 深浅色，窄屏可用。
+- PR 列表拉取失败（例如 `gh` 未登录）时，`/api/status` 返回 `502` 与 `{"error": "..."}`，页面显示错误；空结果返回 `{"prs": []}` 并显示空态。失败的采集在 `--interval` 内同样被缓存，避免反复打爆 `gh`。
+- `--limit` 语义与 `status` 相同；`--host` / `--port` 指定监听地址（`--port 0` 自动选空闲端口）。采集有内部超时上限，每个请求也有自己的超时。
+- 不做登录鉴权、多用户或任何 PR 操作，设计上只应在回环地址使用。Ctrl+C 优雅退出。
 
 ## rebase
 
@@ -155,7 +178,8 @@ pr-sync sync-fork [--repo PATH] [--branch BRANCH] [--dry-run] [--yes]
 - GitHub 的 `mergeable` 是惰性计算：刚更新的 PR 可能返回 `UNKNOWN`（显示 `?`），过几秒再跑。
 - 状态是逐 PR 扇出（并发 4），不是单条 GraphQL——这正是单行失败不影响其它的原因。
 - 旧版 Windows 控制台未启用 VT processing 时用 `--no-color`；Windows Terminal、git-bash、mintty 都正常。
-- 无缓存：每次运行花费 `1 + 2N` 次 gh 调用。
+- `status` 无缓存：每次运行花费 `1 + 2N` 次 gh 调用；`ui` 会把最近一次采集结果缓存 `--interval`，期间页面与 API 请求不再产生 gh 调用。
+- `ui` 返回与 `status` 相同的逐 PR 数据（外加 `head_branch` 与 `checks`）；CI 明细来自同一份 `statusCheckRollup`，查询失败的 PR 没有 checks 可展开。
 
 ## 测试
 
@@ -176,5 +200,8 @@ gofmt -l . && go vet ./...
 | `TestRebaseDryRun` | 打印命令，本地与远端 ref 均不变 |
 | `TestRebaseRefusesDetachedHEAD` / `RefusesForeignPR` / `RefusesWrongRepository` / `RefusesNonInteractiveWithoutYes` / `AcceptsForkCloneOrigin` | 各道防线 |
 | `TestSyncFork*` | dry run 无副作用；apply 快进并推送；非 fork 与已分叉分支被拒绝 |
-| `TestCollect*` | 风险顺序、单 PR 失败隔离、`--json` 形状、`--limit` 透传 |
+| `TestCollect*` | 风险顺序、单 PR 失败隔离、`--json` 形状、`--limit` 透传、`head_branch` / `checks` |
+| `TestSummarize*` | 汇总各档之和等于 open，包含只丢失单项信息的错误行 |
+| `TestUI*`（`internal/ui`） | 离线内嵌页、`/api/status` JSON 与 interval 内缓存、强制刷新、错误/超时路径、并发请求只采集一次 |
+| `TestParseUIFlags*` / `TestRunUIServes*` | CLI 参数解析与校验、接假 gh 的真实服务、缓存状态、刷新、优雅退出 |
 | `TestRunRebaseExitsThreeOnConflict` / `ExitsZeroOnSuccess` | 真实 CLI 退出码 |

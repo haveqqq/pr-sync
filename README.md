@@ -24,7 +24,7 @@ GOPROXY=https://goproxy.cn,direct GOSUMDB=sum.golang.google.cn \
 go install github.com/haveqqq/pr-sync/cmd/pr-sync@latest
 ```
 
-Requires `gh auth login` to have been run. `pr-sync status` is read-only.
+Requires `gh auth login` to have been run. `pr-sync status` and `pr-sync ui` are read-only.
 
 ## status
 
@@ -94,6 +94,52 @@ desktop-cc-gui#1628  fix(codex): /compact 走 App Server 原生…  ok        pa
 ```
 
 `behind` is `-1` when it could not be computed (`?` in the table).
+
+Rows also carry `head_branch` and `checks` (the individual
+`statusCheckRollup` entries: `name` for CheckRuns, `context` for
+StatusContexts, plus their state and URL), which `pr-sync ui` uses for branch
+names and expandable CI details.
+
+## ui
+
+```
+pr-sync ui [--port 8787] [--host 127.0.0.1] [--limit 50] [--interval 30s]
+```
+
+A local, read-only web panel over the same collection as `status`. It binds
+loopback by default and prints a clickable URL on startup:
+
+```
+$ pr-sync ui
+pr-sync ui: http://127.0.0.1:8787 (limit 50, interval 30s) - Ctrl+C to stop
+```
+
+- `GET /` — an embedded single page (no CDN, no framework, works offline):
+  summary chips for open / conflict / CI failing / changes requested / behind
+  / waiting (plus unverified when a lookup failed), then one card per PR in
+  the same risk order as `status` (conflict → CI failing → changes requested →
+  behind → waiting → unverified). Each card links to the PR, shows the head
+  branch, conflict/CI/review/behind badges and the update time; CI checks
+  expand to the per-check list. A PR whose lookup failed stays visible as
+  `unverified` with its error text.
+- `GET /api/status` — JSON with the same `prs` / `errors` shape as
+  `status --json`, plus `generated_at`, `summary` and `interval_seconds`. The
+  server caches the latest collection, so repeated requests inside
+  `--interval` do not call `gh` again. `GET /api/status?refresh=1` forces a
+  fresh collection.
+- `POST /api/refresh` — force a fresh collection now (the page's Refresh
+  button).
+- The page polls `/api/status` every `--interval`, shows the last update time,
+  follows `prefers-color-scheme`, and stays usable on narrow screens.
+- When the PR list cannot be fetched (for example `gh` is not logged in),
+  `/api/status` answers `502` with `{"error": "..."}` and the page shows the
+  error; an empty result is `{"prs": []}` with an empty state. A failed
+  attempt is cached for `--interval` too, so a broken `gh` is not hammered.
+- `--limit` has the same meaning as in `status`; `--host` / `--port` choose the
+  listener (`--port 0` picks a free port). Collection is bounded by an internal
+  timeout and every request has its own timeout.
+- No authentication, single user, no PR actions: it is meant to run on
+  loopback. Ctrl+C shuts the server down gracefully.
 
 ## rebase
 
@@ -190,7 +236,12 @@ local path with `url.*.insteadOf`, so a mistaken push cannot leave the machine.
   what makes one bad row survive the rest.
 - On legacy Windows consoles that do not enable VT processing, use
   `--no-color`. Windows Terminal, git-bash and mintty are fine.
-- No caching: every run costs `1 + 2N` gh calls.
+- No caching in `status`: every run costs `1 + 2N` gh calls. `ui` caches the
+  last collection for `--interval`, so the page and repeated API calls stay
+  free until then.
+- The `ui` API exposes the same per-PR data as `status` (plus `head_branch`
+  and `checks`); CI details come from the same `statusCheckRollup`, so a PR
+  whose lookup failed has no checks to expand.
 
 ## Tests
 
@@ -213,5 +264,8 @@ Integration (temporary repos and bare remotes only):
 | `TestRebaseDryRun` | commands printed, local and remote refs unchanged |
 | `TestRebaseRefusesDetachedHEAD` / `RefusesForeignPR` / `RefusesWrongRepository` / `RefusesNonInteractiveWithoutYes` / `AcceptsForkCloneOrigin` | every guard |
 | `TestSyncFork*` | dry run is a no-op, apply fast-forwards and pushes, non-fork and diverged branch refused |
-| `TestCollect*` | risk order, per-PR failure isolation, `--json` shape, `--limit` pass-through |
+| `TestCollect*` | risk order, per-PR failure isolation, `--json` shape, `--limit` pass-through, `head_branch` / `checks` |
+| `TestSummarize*` | summary buckets add up to open, including rows with partial errors |
+| `TestUI*` (`internal/ui`) | offline embedded page, `/api/status` JSON + cache within interval, forced refresh, error/timeout paths, concurrent requests share one collection |
+| `TestParseUIFlags*` / `TestRunUIServes*` | CLI flag parsing and validation, live server with a fake gh, cached status, refresh, graceful shutdown |
 | `TestRunRebaseExitsThreeOnConflict` / `ExitsZeroOnSuccess` | real CLI exit codes |

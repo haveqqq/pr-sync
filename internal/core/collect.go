@@ -161,11 +161,15 @@ func collectOne(ctx context.Context, gh Runner, ref Ref, row Row) Row {
 		row.Updated = d.UpdatedAt
 	}
 	row.Conflict = ConflictFrom(d.Mergeable, d.MergeStateStatus)
-	ci, err := CIFromRollup(d.StatusCheckRollup)
+	row.HeadBranch = d.HeadRefName
+	checks, err := ParseRollup(d.StatusCheckRollup)
 	if err != nil {
 		row.Error = "decode status checks: " + err.Error()
+		row.CI = CIUnknown
+	} else {
+		row.Checks = checks
+		row.CI = CIFromChecks(checks)
 	}
-	row.CI = ci
 	row.Review = ReviewFromDecision(d.ReviewDecision)
 
 	cmp, err := compareBehind(ctx, gh, ref, d.BaseRefName, d.HeadRefName, d.HeadRepositoryOwner.Login)
