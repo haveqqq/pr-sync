@@ -1,0 +1,457 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>pr-sync</title>
+<style>
+*, *::before, *::after { box-sizing: border-box; }
+:root {
+  color-scheme: light dark;
+  --bg: #f4f6f8;
+  --panel: #ffffff;
+  --text: #1f2328;
+  --muted: #5c6670;
+  --border: #d8dee4;
+  --border-strong: #c0c8d0;
+  --accent: #0969da;
+  --ok-fg: #1a7f37; --ok-bg: #dafbe1; --ok-bd: #9be9a8;
+  --bad-fg: #cf222e; --bad-bg: #ffebe9; --bad-bd: #ffb3ad;
+  --warn-fg: #9a6700; --warn-bg: #fff8c5; --warn-bd: #eac54f;
+  --neutral-fg: #57606a; --neutral-bg: #eef1f4; --neutral-bd: #d0d7de;
+  --shadow: 0 1px 2px rgba(31, 35, 40, 0.06);
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0d1117;
+    --panel: #161b22;
+    --text: #e6edf3;
+    --muted: #8b949e;
+    --border: #30363d;
+    --border-strong: #48525e;
+    --accent: #58a6ff;
+    --ok-fg: #3fb950; --ok-bg: #12261e; --ok-bd: #1f4d2e;
+    --bad-fg: #ff7b72; --bad-bg: #2d1518; --bad-bd: #5e2429;
+    --warn-fg: #d29922; --warn-bg: #2a2310; --warn-bd: #5a4512;
+    --neutral-fg: #9da7b3; --neutral-bg: #21262d; --neutral-bd: #30363d;
+    --shadow: none;
+  }
+}
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0; padding: 24px 16px 48px;
+  background: var(--bg); color: var(--text);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif;
+  font-size: 14px; line-height: 1.45;
+}
+.top, main { max-width: 1080px; margin: 0 auto; }
+.bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-bottom: 14px; }
+h1 { font-size: 18px; margin: 0; font-weight: 650; letter-spacing: -0.01em; }
+h1::before {
+  content: ""; display: inline-block; width: 9px; height: 9px; border-radius: 50%;
+  background: var(--accent); margin-right: 8px; vertical-align: 1px;
+}
+.actions { margin-left: auto; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.updated { color: var(--muted); font-size: 12px; }
+button {
+  font: inherit; font-size: 13px; font-weight: 550; padding: 5px 12px;
+  border-radius: 7px; border: 1px solid var(--border-strong);
+  background: var(--panel); color: var(--text); cursor: pointer;
+}
+button:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
+button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+button:disabled { opacity: 0.6; cursor: progress; }
+.chips { display: grid; grid-template-columns: repeat(auto-fit, minmax(104px, 1fr)); gap: 8px; }
+.chip {
+  background: var(--panel); border: 1px solid var(--border); border-radius: 10px;
+  padding: 9px 12px; display: flex; flex-direction: column; gap: 2px;
+  min-width: 0; box-shadow: var(--shadow);
+}
+.chip .n { font-size: 22px; font-weight: 650; line-height: 1.1; font-variant-numeric: tabular-nums; }
+.chip .l {
+  font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted);
+  line-height: 1.25; overflow-wrap: anywhere;
+}
+.chip[data-tone="bad"] .n { color: var(--bad-fg); }
+.chip[data-tone="warn"] .n { color: var(--warn-fg); }
+.chip[data-tone="ok"] .n { color: var(--ok-fg); }
+.chip.zero .n { color: var(--muted); }
+.banner {
+  margin-top: 12px; padding: 10px 12px; border-radius: 9px;
+  border: 1px solid var(--bad-bd); background: var(--bad-bg); color: var(--bad-fg);
+  font-size: 13px; overflow-wrap: anywhere; white-space: pre-wrap;
+}
+.list { list-style: none; margin: 14px 0 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
+.pr {
+  background: var(--panel); border: 1px solid var(--border);
+  border-left: 4px solid var(--border-strong); border-radius: 10px;
+  padding: 11px 14px 12px; box-shadow: var(--shadow); min-width: 0;
+}
+.pr.risk-conflict, .pr.risk-ci-failing { border-left-color: var(--bad-fg); }
+.pr.risk-changes-requested, .pr.risk-behind { border-left-color: var(--warn-fg); }
+.pr.risk-unverified { border-left-color: var(--neutral-fg); border-left-style: dashed; }
+.pr-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; }
+.ref {
+  font-family: ui-monospace, SFMono-Regular, "Cascadia Mono", Consolas, "Liberation Mono", Menlo, monospace;
+  font-size: 12.5px; font-weight: 650; color: var(--accent); text-decoration: none;
+  overflow-wrap: anywhere;
+}
+a.ref:hover { text-decoration: underline; }
+.time { margin-left: auto; color: var(--muted); font-size: 12px; white-space: nowrap; }
+.pr-title { margin: 5px 0 7px; font-size: 15px; font-weight: 550; line-height: 1.35; overflow-wrap: anywhere; }
+.pr-sub { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
+.branch {
+  font-family: ui-monospace, SFMono-Regular, "Cascadia Mono", Consolas, "Liberation Mono", Menlo, monospace;
+  font-size: 12px; background: var(--neutral-bg); color: var(--neutral-fg);
+  border: 1px solid var(--neutral-bd); border-radius: 6px; padding: 1px 6px;
+  max-width: 100%; overflow-wrap: anywhere;
+}
+.badges { display: flex; flex-wrap: wrap; gap: 5px; }
+.badge {
+  display: inline-flex; align-items: center; padding: 1px 8px; border-radius: 999px;
+  font-size: 11.5px; font-weight: 600; line-height: 1.5; border: 1px solid transparent;
+  white-space: nowrap;
+}
+.t-ok { color: var(--ok-fg); background: var(--ok-bg); border-color: var(--ok-bd); }
+.t-bad { color: var(--bad-fg); background: var(--bad-bg); border-color: var(--bad-bd); }
+.t-warn { color: var(--warn-fg); background: var(--warn-bg); border-color: var(--warn-bd); }
+.t-neutral { color: var(--neutral-fg); background: var(--neutral-bg); border-color: var(--neutral-bd); }
+.err {
+  margin-top: 9px; padding: 7px 10px; border-radius: 8px;
+  background: var(--bad-bg); border: 1px solid var(--bad-bd); color: var(--bad-fg);
+  font-size: 12px; overflow-wrap: anywhere; white-space: pre-wrap;
+}
+.checks { margin-top: 9px; }
+.checks summary { cursor: pointer; color: var(--muted); font-size: 12px; user-select: none; }
+.checks summary:hover { color: var(--text); }
+.check-list { list-style: none; padding: 0; margin: 7px 0 0; display: flex; flex-direction: column; gap: 4px; }
+.check {
+  display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px;
+  font-size: 12.5px; padding: 4px 8px; border-radius: 6px; background: var(--bg);
+}
+.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--neutral-fg); flex: none; align-self: center; }
+.dot.ok { background: var(--ok-fg); }
+.dot.bad { background: var(--bad-fg); }
+.dot.warn { background: var(--warn-fg); }
+.check-name {
+  font-family: ui-monospace, SFMono-Regular, "Cascadia Mono", Consolas, "Liberation Mono", Menlo, monospace;
+  color: var(--text); text-decoration: none; overflow-wrap: anywhere; min-width: 0;
+}
+a.check-name:hover { text-decoration: underline; color: var(--accent); }
+.check-verdict { margin-left: auto; font-size: 11.5px; font-weight: 600; color: var(--neutral-fg); }
+.check-verdict.ok { color: var(--ok-fg); }
+.check-verdict.bad { color: var(--bad-fg); }
+.check-verdict.warn { color: var(--warn-fg); }
+.empty {
+  margin-top: 28px; padding: 36px 16px; text-align: center; color: var(--muted);
+  background: var(--panel); border: 1px dashed var(--border-strong); border-radius: 12px;
+}
+.noscript { max-width: 1080px; margin: 20px auto; color: var(--muted); }
+@media (max-width: 560px) {
+  body { padding: 14px 10px 36px; }
+  .chips { grid-template-columns: repeat(auto-fit, minmax(92px, 1fr)); gap: 6px; }
+  .chip { padding: 7px 9px; }
+  .chip .n { font-size: 19px; }
+  .pr { padding: 10px 11px; }
+}
+</style>
+</head>
+<body>
+<header class="top">
+  <div class="bar">
+    <h1>pr-sync</h1>
+    <div class="actions">
+      <span id="updated" class="updated" aria-live="polite"></span>
+      <button id="refresh" type="button" title="Collect now">Refresh</button>
+    </div>
+  </div>
+  <div id="chips" class="chips" aria-label="Summary"></div>
+  <div id="banner" class="banner" role="alert" hidden></div>
+</header>
+<main>
+  <div id="empty" class="empty" hidden>No open pull requests.</div>
+  <ul id="list" class="list" aria-label="Open pull requests"></ul>
+</main>
+<noscript><p class="noscript">pr-sync ui needs JavaScript to load status from /api/status.</p></noscript>
+<script>
+(function () {
+  'use strict';
+
+  var chipsEl = document.getElementById('chips');
+  var listEl = document.getElementById('list');
+  var emptyEl = document.getElementById('empty');
+  var bannerEl = document.getElementById('banner');
+  var updatedEl = document.getElementById('updated');
+  var refreshBtn = document.getElementById('refresh');
+
+  var intervalMs = 30000;
+  var pollTimer = null;
+  var busy = false;
+  var hasLoaded = false;
+
+  var CHIPS = [
+    { key: 'open', label: 'Open', tone: 'neutral' },
+    { key: 'conflict', label: 'Conflict', tone: 'bad' },
+    { key: 'ci_failing', label: 'CI failing', tone: 'bad' },
+    { key: 'changes_requested', label: 'Changes requested', tone: 'warn' },
+    { key: 'behind', label: 'Behind', tone: 'warn' },
+    { key: 'waiting', label: 'Waiting', tone: 'neutral' },
+    { key: 'unverified', label: 'Unverified', tone: 'bad', optional: true }
+  ];
+
+  function el(tag, className, text) {
+    var node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text !== undefined && text !== null) node.textContent = text;
+    return node;
+  }
+
+  function safeUrl(u) {
+    return (typeof u === 'string' && /^https?:\/\//i.test(u)) ? u : '';
+  }
+
+  function relTime(date, now) {
+    var sec = Math.max(0, Math.floor((now - date.getTime()) / 1000));
+    if (sec < 60) return 'just now';
+    var min = Math.floor(sec / 60);
+    if (min < 60) return min + 'm ago';
+    var hr = Math.floor(min / 60);
+    if (hr < 24) return hr + 'h ago';
+    return Math.floor(hr / 24) + 'd ago';
+  }
+
+  function absTime(date) { return date.toLocaleString(); }
+
+  function badge(tone, text) { return el('span', 'badge t-' + tone, text); }
+
+  function conflictBadge(v) {
+    if (v === 'conflict') return badge('bad', 'CONFLICT');
+    if (v === 'ok') return badge('ok', 'no conflict');
+    return badge('neutral', 'conflict ?');
+  }
+
+  function ciBadge(v) {
+    if (v === 'failing') return badge('bad', 'CI fail');
+    if (v === 'pending') return badge('warn', 'CI running');
+    if (v === 'green') return badge('ok', 'CI pass');
+    if (v === 'none') return badge('neutral', 'no CI');
+    return badge('neutral', 'CI ?');
+  }
+
+  function reviewBadge(v) {
+    if (v === 'changes') return badge('bad', 'changes requested');
+    if (v === 'approved') return badge('ok', 'approved');
+    if (v === 'required') return badge('warn', 'review required');
+    if (v === 'none') return badge('neutral', 'no review');
+    return badge('neutral', 'review ?');
+  }
+
+  function behindBadge(v) {
+    if (v > 0) return badge('warn', 'behind ' + v);
+    if (v === 0) return badge('ok', 'up to date');
+    return badge('neutral', 'behind ?');
+  }
+
+  function riskOf(r) {
+    if (r.conflict === 'unknown' && r.ci === 'unknown') return 'unverified';
+    if (r.conflict === 'conflict') return 'conflict';
+    if (r.ci === 'failing') return 'ci-failing';
+    if (r.review === 'changes') return 'changes-requested';
+    if (r.behind > 0) return 'behind';
+    return 'waiting';
+  }
+
+  function verdictTone(v) {
+    switch (String(v || '').toUpperCase()) {
+      case 'SUCCESS': case 'NEUTRAL': case 'SKIPPED': return 'ok';
+      case 'FAILURE': case 'TIMED_OUT': case 'CANCELLED': case 'ACTION_REQUIRED':
+      case 'STARTUP_FAILURE': case 'ERROR': return 'bad';
+      case 'PENDING': case 'IN_PROGRESS': case 'QUEUED': case 'WAITING': case 'REQUESTED': return 'warn';
+      default: return 'neutral';
+    }
+  }
+
+  function renderChecks(checks) {
+    var details = el('details', 'checks');
+    details.appendChild(el('summary', null, 'CI checks (' + checks.length + ')'));
+    var ul = el('ul', 'check-list');
+    checks.forEach(function (c) {
+      var isStatus = c.__typename === 'StatusContext';
+      var name = c.name || c.context || c.__typename || 'check';
+      var verdict = isStatus ? (c.state || 'PENDING') : (c.conclusion || c.status || 'PENDING');
+      var tone = verdictTone(verdict);
+      var li = el('li', 'check');
+      li.appendChild(el('span', 'dot ' + tone));
+      var href = safeUrl(c.detailsUrl || c.targetUrl);
+      var nameEl;
+      if (href) {
+        nameEl = el('a', 'check-name', name);
+        nameEl.href = href;
+        nameEl.target = '_blank';
+        nameEl.rel = 'noopener noreferrer';
+      } else {
+        nameEl = el('span', 'check-name', name);
+      }
+      li.appendChild(nameEl);
+      li.appendChild(el('span', 'check-verdict ' + tone, String(verdict)));
+      ul.appendChild(li);
+    });
+    details.appendChild(ul);
+    return details;
+  }
+
+  function renderRow(r) {
+    var risk = riskOf(r);
+    var li = el('li', 'pr risk-' + risk);
+
+    var head = el('div', 'pr-head');
+    var refText = r.ref || ((r.repo || '?') + '#' + r.number);
+    var href = safeUrl(r.url);
+    var refEl;
+    if (href) {
+      refEl = el('a', 'ref', refText);
+      refEl.href = href;
+      refEl.target = '_blank';
+      refEl.rel = 'noopener noreferrer';
+    } else {
+      refEl = el('span', 'ref', refText);
+    }
+    head.appendChild(refEl);
+    if (risk === 'unverified') head.appendChild(badge('bad', 'unverified'));
+    if (r.updated_at) {
+      var d = new Date(r.updated_at);
+      if (!isNaN(d.getTime())) {
+        var timeEl = el('span', 'time', 'updated ' + relTime(d, Date.now()));
+        timeEl.setAttribute('data-iso', r.updated_at);
+        timeEl.title = absTime(d);
+        head.appendChild(timeEl);
+      }
+    }
+    li.appendChild(head);
+    li.appendChild(el('div', 'pr-title', r.title || '(no title)'));
+
+    var sub = el('div', 'pr-sub');
+    if (r.head_branch) sub.appendChild(el('code', 'branch', r.head_branch));
+    var badges = el('div', 'badges');
+    badges.appendChild(conflictBadge(r.conflict));
+    badges.appendChild(ciBadge(r.ci));
+    badges.appendChild(reviewBadge(r.review));
+    badges.appendChild(behindBadge(r.behind));
+    sub.appendChild(badges);
+    li.appendChild(sub);
+
+    if (r.error) li.appendChild(el('div', 'err', r.error));
+    if (Array.isArray(r.checks) && r.checks.length > 0) li.appendChild(renderChecks(r.checks));
+    return li;
+  }
+
+  function renderChips(summary) {
+    chipsEl.replaceChildren();
+    CHIPS.forEach(function (c) {
+      var n = Number((summary && summary[c.key]) || 0);
+      if (c.optional && n === 0) return;
+      var chip = el('div', 'chip' + (n === 0 ? ' zero' : ''));
+      chip.setAttribute('data-tone', n === 0 ? 'neutral' : c.tone);
+      chip.appendChild(el('span', 'n', String(n)));
+      chip.appendChild(el('span', 'l', c.label));
+      chipsEl.appendChild(chip);
+    });
+  }
+
+  function showBanner(msg) {
+    bannerEl.textContent = msg;
+    bannerEl.hidden = false;
+  }
+
+  function hideBanner() {
+    bannerEl.hidden = true;
+    bannerEl.textContent = '';
+  }
+
+  function apply(data) {
+    hasLoaded = true;
+    if (typeof data.interval_seconds === 'number' && data.interval_seconds > 0) {
+      intervalMs = Math.max(1000, Math.round(data.interval_seconds * 1000));
+    }
+    if (data.generated_at) {
+      var when = new Date(data.generated_at);
+      if (!isNaN(when.getTime())) {
+        updatedEl.setAttribute('data-iso', data.generated_at);
+        updatedEl.title = absTime(when);
+        updatedEl.textContent = 'Updated ' + relTime(when, Date.now());
+      }
+    }
+    var rows = Array.isArray(data.prs) ? data.prs : [];
+    renderChips(data.summary || {});
+    listEl.replaceChildren();
+    rows.forEach(function (r) { listEl.appendChild(renderRow(r)); });
+    if (data.error) {
+      showBanner('gh collection failed: ' + data.error);
+    } else {
+      hideBanner();
+    }
+    emptyEl.hidden = !(rows.length === 0 && !data.error);
+  }
+
+  function tick() {
+    var now = Date.now();
+    var nodes = document.querySelectorAll('[data-iso]');
+    for (var i = 0; i < nodes.length; i++) {
+      var node = nodes[i];
+      var d = new Date(node.getAttribute('data-iso'));
+      if (isNaN(d.getTime())) continue;
+      if (node === updatedEl) node.textContent = 'Updated ' + relTime(d, now);
+      else node.textContent = 'updated ' + relTime(d, now);
+    }
+  }
+
+  function schedule() {
+    clearTimeout(pollTimer);
+    // Slight padding so the next poll lands after the server-side TTL.
+    pollTimer = setTimeout(function () { load('/api/status'); }, intervalMs + 250);
+  }
+
+  function load(url, options) {
+    if (busy) return;
+    busy = true;
+    refreshBtn.disabled = true;
+    refreshBtn.textContent = 'Refreshing\u2026';
+    clearTimeout(pollTimer);
+    var init = {
+      method: (options && options.method) || 'GET',
+      cache: 'no-store',
+      headers: { 'Accept': 'application/json' }
+    };
+    fetch(url, init)
+      .then(function (res) {
+        return res.json().then(function (data) { return data; }, function () {
+          throw new Error('invalid response (HTTP ' + res.status + ')');
+        });
+      })
+      .then(apply)
+      .catch(function (err) {
+        showBanner('Cannot reach pr-sync: ' + (err && err.message ? err.message : String(err)));
+        if (!hasLoaded) {
+          renderChips({});
+          emptyEl.hidden = true;
+        }
+      })
+      .then(function () {
+        busy = false;
+        refreshBtn.disabled = false;
+        refreshBtn.textContent = 'Refresh';
+        schedule();
+      });
+  }
+
+  refreshBtn.addEventListener('click', function () {
+    load('/api/refresh', { method: 'POST' });
+  });
+
+  setInterval(tick, 1000);
+  load('/api/status');
+})();
+</script>
+</body>
+</html>
