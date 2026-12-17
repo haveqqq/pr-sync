@@ -219,6 +219,70 @@ pr-sync ui: http://127.0.0.1:8787 (limit 50, interval 30s) - Ctrl+C to stop
 - No authentication, single user, no PR actions: it is meant to run on
   loopback. Ctrl+C shuts the server down gracefully.
 
+## checkout
+
+```
+pr-sync checkout <owner/repo#n | PR URL> [--repos-root DIR] [--path DIR] [--json]
+```
+
+One command from "where is that clone again" to "the PR code is on disk" — no
+`cd`, no `gh pr checkout`.
+
+1. Find the clone: `--path DIR` wins. Otherwise each `--repos-root` (default
+   `D:/github`, or `repos_root` from the config file below) is read one level
+   deep for a git worktree whose directory name matches the repository name,
+   case-insensitively. Two matches are refused with both paths listed (pass
+   `--path`); no match lists every root searched.
+2. Refuse a dirty worktree before anything is fetched — untracked files
+   included. pr-sync never stashes.
+3. `git fetch --no-tags origin refs/pull/<n>/head`; when `origin` cannot serve
+   the ref, the same fetch is retried on `upstream` (a fork clone keeps PR refs
+   there). `gh` is not involved, so no extra login state is needed.
+4. `git checkout -B pr-<n> FETCH_HEAD`: an existing local `pr-<n>` is moved to
+   the fetched head instead of failing on a name clash.
+5. Print the clone, the branch, the short HEAD sha and the next step.
+
+```
+$ pr-sync checkout cli/cli#9000 --repos-root D:/demo
+repo:   D:/demo/cli
+$ git fetch --no-tags origin refs/pull/9000/head
+$ git checkout -B pr-9000 FETCH_HEAD
+branch: pr-9000
+head:   cc36d32a (origin)
+next:   pr-sync rebase cli/cli#9000 --repo D:/demo/cli   # when it conflicts with its base
+```
+
+A pasted PR URL works too: `pr-sync checkout https://github.com/cli/cli/pull/9000`.
+
+`--json` prints the four stable fields and nothing else, so stdout stays
+parseable:
+
+```json
+{
+  "repo_path": "D:/demo/cli",
+  "branch": "pr-9000",
+  "head_sha": "cc36d32a212a2b8b6611fb73549fe6d04fb6ec38",
+  "remote": "origin"
+}
+```
+
+`head_sha` is the full commit id; the text output abbreviates it.
+
+The config file is optional and is read only when neither `--path` nor
+`--repos-root` is given — `<user config dir>/pr-sync/config.json`
+(`%AppData%\pr-sync\config.json` on Windows):
+
+```json
+{"repos_root": "D:/github"}
+```
+
+Failures say what to do next: a missing clone lists the roots searched, a
+repository that has the PR ref on neither remote keeps the git stderr lines,
+and a dirty tree names the clone and the changed-path count and asks you to
+commit or stash them yourself. `checkout` never pushes, never stashes and
+never merges — the same guardrail model as `rebase`. Exit codes: `0` ok · `1`
+refused or failed · `2` usage.
+
 ## rebase
 
 ```
@@ -295,6 +359,8 @@ What pr-sync will refuse, loudly, instead of doing something clever:
 - any push without `--yes` in a non-interactive shell;
 - resolving conflicts, merging, amending, or editing PR descriptions — it only
   reports them;
+- switching branches over local changes (`checkout` refuses a dirty tree and
+  never stashes it for you);
 - `--force` without `--lease`, anywhere, ever.
 
 The integration tests never touch a real PR: they build a temporary git repo
@@ -318,6 +384,9 @@ local path with `url.*.insteadOf`, so a mistaken push cannot leave the machine.
   search, 2 per PR for the PR and its compare, and one batched GraphQL request
   per 20 PRs for the last comment/review). `ui` caches the last collection for
   `--interval`, so the page and repeated API calls stay free until then.
+- `checkout` finds the clone by directory name: a clone renamed on disk needs
+  `--path`. It does not verify that the PR is open, and it fetches the head
+  only — no base branch, no push, no rebase.
 - The `ui` API exposes the same per-PR data as `status` (plus `head_branch`
   and `checks`); CI details come from the same `statusCheckRollup`, so a PR
   whose lookup failed has no checks to expand.
@@ -355,3 +424,6 @@ Integration (temporary repos and bare remotes only):
 | `TestUI*` (`internal/ui`) | offline embedded page, bilingual translation table (matching keys, no unused or hardcoded strings) and 中文 / EN toggle wiring, `/api/status` JSON + cache within interval, forced refresh, error/timeout paths, concurrent requests share one collection |
 | `TestParseUIFlags*` / `TestRunUIServes*` | CLI flag parsing and validation, live server with a fake gh, cached status, refresh, graceful shutdown |
 | `TestRunRebaseExitsThreeOnConflict` / `ExitsZeroOnSuccess` | real CLI exit codes |
+| `TestCheckout*` | a real clone with `refs/pull/1/head`: fetched and checked out on `pr-1`, an existing `pr-1` updated instead of duplicated, dirty tree refused with no stash and no branch created, `upstream` fallback, missing ref keeps the git stderr, `--path` skips the search |
+| `TestLocateRepo*` / `TestPRBranchName` / `TestLoadConfig` / `TestParseRefOrURL` | case-insensitive search, non-git directories ignored, two matches want `--path`, nothing found lists the roots; branch naming; optional config; PR URL form |
+| `TestRunCheckout*` | CLI `--json` shape (four fields, pure stdout) and the refusal exit codes |

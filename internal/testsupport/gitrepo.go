@@ -5,6 +5,7 @@ package testsupport
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -193,3 +194,24 @@ type RunnerFunc func(ctx context.Context, args ...string) ([]byte, error)
 
 // Out implements core.Runner.
 func (f RunnerFunc) Out(ctx context.Context, args ...string) ([]byte, error) { return f(ctx, args...) }
+
+// AddClone clones Bare into dir and shapes the clone like GitHub: its origin
+// URL is the fake GitHub slug, rewritten back to Bare with url.*.insteadOf, so
+// a `git fetch origin refs/pull/...` reaches the local remote and nothing else.
+func (r *Repo) AddClone(t *testing.T, dir string) {
+	t.Helper()
+	r.gitIn(t, filepath.Dir(dir), "-c", "core.autocrlf=false", "clone", "-q", "-b", "feature", fileURL(r.Bare), dir)
+	r.gitIn(t, dir, "config", "core.autocrlf", "false")
+	r.gitIn(t, dir, "config", "user.email", "tester@example.com")
+	r.gitIn(t, dir, "config", "user.name", "tester")
+	ghURL := "https://github.com/" + Slug() + ".git"
+	r.gitIn(t, dir, "remote", "set-url", "origin", ghURL)
+	r.gitIn(t, dir, "config", "url."+fileURL(r.Bare)+".insteadOf", ghURL)
+}
+
+// AddPRRef publishes sha on Bare as refs/pull/<n>/head, the ref GitHub exposes
+// for a pull request head.
+func (r *Repo) AddPRRef(t *testing.T, n int, sha string) {
+	t.Helper()
+	r.gitIn(t, r.Bare, "update-ref", fmt.Sprintf("refs/pull/%d/head", n), sha)
+}

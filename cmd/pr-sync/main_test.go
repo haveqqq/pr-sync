@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -119,6 +121,8 @@ func TestRunUsageErrors(t *testing.T) {
 		{},
 		{"nope"},
 		{"rebase"},
+		{"checkout"},
+		{"checkout", "not-a-ref"},
 		{"rebase", "not-a-ref"},
 		{"status", "extra"},
 	}
@@ -235,6 +239,110 @@ func TestRunSyncForkDefaultsToDryRun(t *testing.T) {
 	}
 	if !strings.Contains(errOut.String(), "not a fork") {
 		t.Fatalf("stderr = %s", errOut.String())
+	}
+}
+
+// checkoutFixture clones the fixture repo under the name checkout searches for
+// and publishes the PR head ref.
+func checkoutFixture(t *testing.T) (root string, clone string, repo *testsupport.Repo) {
+	t.Helper()
+	repo = testsupport.NewRepo(t, false)
+	root = t.TempDir()
+	clone = filepath.Join(root, testsupport.GitHubRepo)
+	repo.AddClone(t, clone)
+	repo.AddPRRef(t, 1, repo.RemoteFeature(t))
+	return root, clone, repo
+}
+
+func TestRunCheckoutJSON(t *testing.T) {
+	root, clone, repo := checkoutFixture(t)
+	var out, errOut bytes.Buffer
+	code := run([]string{"checkout", testsupport.Slug() + "#1", "--repos-root", root, "--json"}, &out, &errOut)
+	if code != exitOK {
+		t.Fatalf("exit code = %d, want 0\nstdout:\n%s\nstderr:\n%s", code, out.String(), errOut.String())
+	}
+	var res core.CheckoutResult
+	if err := json.Unmarshal(out.Bytes(), &res); err != nil {
+		t.Fatalf("decode %q: %v", out.String(), err)
+	}
+	if got, want := res.HeadSHA, repo.RemoteFeature(t); got != want {
+		t.Errorf("head_sha = %q, want %q", got, want)
+	}
+	if res.Branch != "pr-1" {
+		t.Errorf("branch = %q, want pr-1", res.Branch)
+	}
+	if res.Remote != "origin" {
+		t.Errorf("remote = %q, want origin", res.Remote)
+	}
+	if !strings.EqualFold(filepath.ToSlash(filepath.Clean(res.RepoPath)), filepath.ToSlash(filepath.Clean(clone))) {
+		t.Errorf("repo_path = %q, want %q", res.RepoPath, clone)
+	}
+	// The JSON mode must keep stdout parseable: no human lines around it.
+	var raw map[string]any
+	if err := json.Unmarshal(out.Bytes(), &raw); err != nil {
+		t.Fatalf("stdout is not pure JSON: %v\n%s", err, out.String())
+	}
+	for _, key := range []string{"repo_path", "branch", "head_sha", "remote"} {
+		if _, ok := raw[key]; !ok {
+			t.Errorf("json missing %q: %v", key, raw)
+		}
+	}
+	if len(raw) != 4 {
+		t.Errorf("json has %d fields, want exactly 4: %v", len(raw), raw)
+	}
+}
+
+func TestRunCheckoutRefusesDirtyTreeAndMissingClone(t *testing.T) {
+	_, clone, _ := checkoutFixture(t)
+	if err := os.WriteFile(filepath.Join(clone, "base.txt"), []byte("dirty\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var out, errOut bytes.Buffer
+	if code := run([]string{"checkout", testsupport.Slug() + "#1", "--path", clone}, &out, &errOut); code != exitFailed {
+		t.Fatalf("dirty tree: exit code = %d, want 1\nstderr:\n%s", code, errOut.String())
+	}
+	if !strings.Contains(errOut.String(), "dirty") {
+		t.Fatalf("stderr = %s", errOut.String())
+	}
+
+	out.Reset()
+	errOut.Reset()
+	empty := filepath.Join(t.TempDir(), "empty")
+	if code := run([]string{"checkout", testsupport.Slug() + "#1", "--repos-root", empty}, &out, &errOut); code != exitFailed {
+		t.Fatalf("missing clone: exit code = %d, want 1\nstderr:\n%s", code, errOut.String())
+	}
+	if !strings.Contains(errOut.String(), "no local clone") || !strings.Contains(errOut.String(), empty) {
+		t.Fatalf("stderr does not report the search root: %s", errOut.String())
+	}
+}
+
+func TestReposRootsPrefersFlagThenConfigThenDefault(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(path, []byte(`{"repos_root":"D:/clones"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	old := configPath
+	configPath = path
+	t.Cleanup(func() { configPath = old })
+
+	var errOut bytes.Buffer
+	if got := reposRoots(nil, &errOut); len(got) != 1 || got[0] != "D:/clones" {
+		t.Errorf("reposRoots(nil) = %v, want the config root", got)
+	}
+	if got := reposRoots(stringList{"D:/flag"}, &errOut); len(got) != 1 || got[0] != "D:/flag" {
+		t.Errorf("reposRoots(flag) = %v, want the flag root", got)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if got := reposRoots(nil, &errOut); len(got) != 1 || got[0] != core.DefaultReposRoot {
+		t.Errorf("reposRoots without config = %v, want %s", got, core.DefaultReposRoot)
+	}
+}
+
+func TestUsageMentionsCheckout(t *testing.T) {
+	if !strings.Contains(usage, "pr-sync checkout") {
+		t.Fatalf("usage does not list the checkout command:\n%s", usage)
 	}
 }
 

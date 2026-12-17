@@ -150,6 +150,53 @@ pr-sync ui: http://127.0.0.1:8787 (limit 50, interval 30s) - Ctrl+C to stop
 - `--limit` 语义与 `status` 相同；`--host` / `--port` 指定监听地址（`--port 0` 自动选空闲端口）。采集有内部超时上限，每个请求也有自己的超时。
 - 不做登录鉴权、多用户或任何 PR 操作，设计上只应在回环地址使用。Ctrl+C 优雅退出。
 
+## checkout
+
+```
+pr-sync checkout <owner/repo#n | PR URL> [--repos-root DIR] [--path DIR] [--json]
+```
+
+一条命令从「想起仓库在哪」到「PR 代码已在本地」——不用 `cd`，也不用 `gh pr checkout`。
+
+1. 找 clone：`--path DIR` 优先。否则在每个 `--repos-root`（默认 `D:/github`，或下面配置文件里的 `repos_root`）下只看一层，找目录名与仓库名大小写不敏感匹配的 git 工作区。命中两个直接报错并列出两个路径（请用 `--path`）；一个都没有则列出搜索过的根目录。
+2. 在任何 fetch 之前先拒绝脏工作区（含未跟踪文件）。pr-sync 永不 stash。
+3. `git fetch --no-tags origin refs/pull/<n>/head`；`origin` 取不到该 ref 时再用 `upstream` 重试（fork clone 的 PR ref 在 upstream）。全程不经过 `gh`，不需要额外登录态。
+4. `git checkout -B pr-<n> FETCH_HEAD`：本地已有同名 `pr-<n>` 时更新到新 head，而不是因重名失败。
+5. 打印仓库绝对路径、分支名、HEAD 短 sha 与下一步。
+
+```
+$ pr-sync checkout cli/cli#9000 --repos-root D:/demo
+repo:   D:/demo/cli
+$ git fetch --no-tags origin refs/pull/9000/head
+$ git checkout -B pr-9000 FETCH_HEAD
+branch: pr-9000
+head:   cc36d32a (origin)
+next:   pr-sync rebase cli/cli#9000 --repo D:/demo/cli   # 与 base 冲突时
+```
+
+也接受浏览器地址栏里直接粘贴的 PR URL：`pr-sync checkout https://github.com/cli/cli/pull/9000`。
+
+`--json` 只输出四个稳定字段，stdout 保持可解析：
+
+```json
+{
+  "repo_path": "D:/demo/cli",
+  "branch": "pr-9000",
+  "head_sha": "cc36d32a212a2b8b6611fb73549fe6d04fb6ec38",
+  "remote": "origin"
+}
+```
+
+`head_sha` 是完整 commit id；文本输出里是缩写。
+
+配置文件可选，且只在既没有 `--path` 也没有 `--repos-root` 时才读——`<用户配置目录>/pr-sync/config.json`（Windows 上是 `%AppData%\pr-sync\config.json`）：
+
+```json
+{"repos_root": "D:/github"}
+```
+
+失败信息会指明下一步：找不到 clone 列出搜索过的根目录；两个远端都没有该 PR ref 时保留 git stderr 原文；工作区脏时点名仓库与改动路径数，并请你自行 commit 或 stash。`checkout` 不推送、不 stash、不 merge——与 `rebase` 同一套护栏。退出码：`0` 成功 · `1` 拒绝或失败 · `2` 用法错误。
+
 ## rebase
 
 ```
@@ -210,6 +257,7 @@ pr-sync sync-fork [--repo PATH] [--branch BRANCH] [--dry-run] [--yes]
 - 不是你写的 PR，或已不再 open；
 - detached HEAD、脏工作区，或 `origin` 既不是 PR 仓库也不是 head fork；
 - 非交互 shell 中没有 `--yes` 的任何推送；
+- 在本地改动之上切分支（`checkout` 拒绝脏工作区，绝不替你 stash）；
 - 解冲突、merge、amend、修改 PR 描述——它只报告；
 - 任何不带 `--lease` 的 `--force`。
 
@@ -223,6 +271,7 @@ pr-sync sync-fork [--repo PATH] [--branch BRANCH] [--dry-run] [--yes]
 - 状态是逐 PR 扇出（并发 4），不是单条 GraphQL——这正是单行失败不影响其它的原因。
 - 旧版 Windows 控制台未启用 VT processing 时用 `--no-color`；Windows Terminal、git-bash、mintty 都正常。
 - `status` 无缓存：每次运行花费 `1 + 2N + ceil(N/20)` 次 gh 调用（列表 1 次、每个 PR 两次 PR/compare、每 20 个 PR 一次批量 GraphQL 取最后评论/评审）；`ui` 会把最近一次采集结果缓存 `--interval`，期间页面与 API 请求不再产生 gh 调用。
+- `checkout` 按目录名找 clone：磁盘上改过名的 clone 需要 `--path`。它不校验 PR 是否 open，只取 head——不取 base、不推送、不 rebase。
 - `ui` 返回与 `status` 相同的逐 PR 数据（外加 `head_branch` 与 `checks`）；CI 明细来自同一份 `statusCheckRollup`，查询失败的 PR 没有 checks 可展开。
 
 ## 测试
@@ -256,3 +305,6 @@ gofmt -l . && go vet ./...
 | `TestUI*`（`internal/ui`） | 离线内嵌页、中英文案表（键一致、无未用键、无漏翻硬编码）与 中文 / EN 切换入口、`/api/status` JSON 与 interval 内缓存、强制刷新、错误/超时路径、并发请求只采集一次 |
 | `TestParseUIFlags*` / `TestRunUIServes*` | CLI 参数解析与校验、接假 gh 的真实服务、缓存状态、刷新、优雅退出 |
 | `TestRunRebaseExitsThreeOnConflict` / `ExitsZeroOnSuccess` | 真实 CLI 退出码 |
+| `TestCheckout*` | 真实 clone + `refs/pull/1/head`：fetch 后检出到 `pr-1`；已有 `pr-1` 被更新而非重复创建；脏工作区被拒绝且不 stash、不建分支；`upstream` 兜底；缺 ref 保留 git stderr；`--path` 跳过搜索 |
+| `TestLocateRepo*` / `TestPRBranchName` / `TestLoadConfig` / `TestParseRefOrURL` | 大小写不敏感搜索、非 git 目录忽略、两个候选要求 `--path`、找不到时列出根目录；分支命名；可选配置；PR URL 形式 |
+| `TestRunCheckout*` | CLI `--json` 形状（四个字段、stdout 纯净）与拒绝路径退出码 |

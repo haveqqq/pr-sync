@@ -39,6 +39,31 @@ func TestParseRef(t *testing.T) {
 	}
 }
 
+func TestParseRefOrURL(t *testing.T) {
+	urls := map[string]core.Ref{
+		"https://github.com/owner/repo/pull/12":        {Owner: "owner", Repo: "repo", Number: 12},
+		"http://github.com/my-org/my_repo/pull/3/":     {Owner: "my-org", Repo: "my_repo", Number: 3},
+		"https://www.github.com/o/r/pull/7?diff=split": {Owner: "o", Repo: "r", Number: 7},
+	}
+	for in, want := range urls {
+		got, err := core.ParseRefOrURL(in)
+		if err != nil {
+			t.Fatalf("ParseRefOrURL(%q): %v", in, err)
+		}
+		if got != want {
+			t.Errorf("ParseRefOrURL(%q) = %+v, want %+v", in, got, want)
+		}
+	}
+	if got, err := core.ParseRefOrURL("owner/repo#9"); err != nil || got.Number != 9 {
+		t.Errorf("plain ref through ParseRefOrURL = %+v, %v", got, err)
+	}
+	for _, in := range []string{"", "https://github.com/owner/repo/pull/0", "https://gitlab.com/o/r/pull/1", "owner/repo"} {
+		if got, err := core.ParseRefOrURL(in); err == nil {
+			t.Errorf("ParseRefOrURL(%q) = %+v, want error", in, got)
+		}
+	}
+}
+
 func TestRefJSONShape(t *testing.T) {
 	ref := core.Ref{Owner: "o", Repo: "r", Number: 5}
 	b, err := json.Marshal(ref)

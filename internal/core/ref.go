@@ -17,6 +17,31 @@ type Ref struct {
 
 var refPattern = regexp.MustCompile(`^([A-Za-z0-9][A-Za-z0-9._-]*)/([A-Za-z0-9._-]+)#([1-9][0-9]*)$`)
 
+// prURLPattern matches a GitHub pull request URL.
+var prURLPattern = regexp.MustCompile(`^https?://(?:www\.)?github\.com/([^/]+)/([^/]+)/pull/([1-9][0-9]*)/?(?:[?#].*)?$`)
+
+// ParsePRURL parses "https://github.com/owner/repo/pull/123".
+func ParsePRURL(s string) (Ref, bool) {
+	m := prURLPattern.FindStringSubmatch(strings.TrimSpace(s))
+	if m == nil {
+		return Ref{}, false
+	}
+	n, err := strconv.Atoi(m[3])
+	if err != nil {
+		return Ref{}, false
+	}
+	return Ref{Owner: m[1], Repo: m[2], Number: n}, true
+}
+
+// ParseRefOrURL accepts either "owner/repo#123" or a GitHub PR URL, so a pasted
+// browser address works. Everything else is still rejected.
+func ParseRefOrURL(s string) (Ref, error) {
+	if r, ok := ParsePRURL(s); ok {
+		return r, nil
+	}
+	return ParseRef(s)
+}
+
 // ParseRef parses "owner/repo#123".
 func ParseRef(s string) (Ref, error) {
 	m := refPattern.FindStringSubmatch(strings.TrimSpace(s))

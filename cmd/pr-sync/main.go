@@ -26,6 +26,7 @@ const usage = `pr-sync — keep your open pull requests healthy
 usage:
   pr-sync status   [--json] [--limit N] [--no-color]
   pr-sync ui       [--port N] [--host HOST] [--limit N] [--interval 30s]
+  pr-sync checkout <owner/repo#n> [--repos-root DIR] [--path DIR] [--json]
   pr-sync rebase   <owner/repo#n> [--repo PATH] [--dry-run] [--yes]
   pr-sync sync-fork [--repo PATH] [--branch BRANCH] [--dry-run] [--yes]
 
@@ -43,6 +44,9 @@ const (
 // ghRunner is the seam tests replace to run the CLI without network access.
 var ghRunner core.Runner = core.ExecRunner{Name: "gh"}
 
+// configPath is the seam tests replace to read a throwaway config file.
+var configPath = core.DefaultConfigPath()
+
 func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
 
 func run(args []string, stdout, stderr io.Writer) int {
@@ -58,6 +62,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
 		return runUI(ctx, args[1:], stdout, stderr)
+	case "checkout":
+		return runCheckout(ctx, args[1:], stdout, stderr)
 	case "rebase":
 		return runRebase(ctx, args[1:], stdout, stderr)
 	case "sync-fork":
@@ -309,6 +315,78 @@ func clickableAddr(bindHost string, addr net.Addr) string {
 		host = "127.0.0.1"
 	}
 	return net.JoinHostPort(host, port)
+}
+
+// ---------- checkout ----------
+
+func runCheckout(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("checkout", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	var roots stringList
+	fs.Var(&roots, "repos-root", "directory holding your clones, repeatable (default: config repos_root, else "+core.DefaultReposRoot+")")
+	path := fs.String("path", "", "explicit path to the local clone (skips the search)")
+	asJSON := fs.Bool("json", false, "emit structured JSON")
+	pos, err := parsePermuted(fs, args)
+	if err != nil {
+		return exitUsage
+	}
+	if len(pos) != 1 {
+		fmt.Fprintf(stderr, "usage: pr-sync checkout <owner/repo#n> [--repos-root DIR] [--path DIR] [--json]\n")
+		return exitUsage
+	}
+	ref, err := core.ParseRefOrURL(pos[0])
+	if err != nil {
+		fmt.Fprintf(stderr, "error: %v (also accepts https://github.com/owner/repo/pull/N)\n", err)
+		return exitUsage
+	}
+	out := stdout
+	if *asJSON {
+		out = io.Discard
+	}
+	c := &core.Checkout{Out: out, Path: *path}
+	if *path == "" {
+		c.Roots = reposRoots(roots, stderr)
+	}
+	res, err := c.Run(ctx, ref)
+	if err != nil {
+		fmt.Fprintf(stderr, "error: %v\n", err)
+		return exitFailed
+	}
+	if *asJSON {
+		enc := json.NewEncoder(stdout)
+		enc.SetIndent("", "  ")
+		if err := enc.Encode(res); err != nil {
+			fmt.Fprintf(stderr, "error: %v\n", err)
+			return exitFailed
+		}
+	}
+	return exitOK
+}
+
+// reposRoots resolves where to look for clones when --path is absent:
+// --repos-root wins, then the config file, then the built-in default.
+func reposRoots(flags stringList, stderr io.Writer) []string {
+	if len(flags) > 0 {
+		return flags
+	}
+	cfg, err := core.LoadConfig(configPath)
+	if err != nil {
+		fmt.Fprintf(stderr, "warning: %v; falling back to %s\n", err, core.DefaultReposRoot)
+	}
+	if cfg.ReposRoot != "" {
+		return []string{cfg.ReposRoot}
+	}
+	return []string{core.DefaultReposRoot}
+}
+
+// stringList collects a repeatable string flag (--repos-root A --repos-root B).
+type stringList []string
+
+func (s *stringList) String() string { return strings.Join(*s, ",") }
+
+func (s *stringList) Set(v string) error {
+	*s = append(*s, v)
+	return nil
 }
 
 // ---------- rebase ----------
