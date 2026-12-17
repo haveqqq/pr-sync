@@ -24,7 +24,7 @@ go install github.com/haveqqq/pr-sync/cmd/pr-sync@latest
 ## status
 
 ```
-pr-sync status [--json] [--limit 50] [--no-color]
+pr-sync status [--json] [--limit 50] [--no-color] [--filter 档位] [--sort 列] [--desc]
 ```
 
 当前 gh 账号下每个 open PR 一行（`gh search prs --author @me --state open`），按风险排序：
@@ -40,23 +40,51 @@ pr-sync status [--json] [--limit 50] [--no-color]
 
 同一档内按落后提交数、更新时间、ref 名依次排序，多次运行结果稳定。
 
-列：`REF`（`repo#number`）· `TITLE`（截断，按中日韩宽度计算）· `CONFLICT` · `CI`（`pass` / `fail` / `run` / `none` / `?`）· `REVIEW`（`approved` / `changes` / `required` / `none` / `?`）· `BEHIND`（提交数）· `UPDATED`。仅当 stdout 是终端时显示 ANSI 颜色；`--no-color` 与 `NO_COLOR` 可关闭。
+### CI 判据
+
+`statusCheckRollup` 不是“有一条红就算失败”的平表，判法与 GitHub 对齐：
+
+| `CI` | 含义 |
+|------|------|
+| `pass` | 所有被判定检查都通过 |
+| `fail` | 有检查失败、超时或启动失败 |
+| `blocked`（`blocked_by_owner`） | 唯一的红是别人的动作：`ACTION_REQUIRED`（首次贡献者 CI 等维护者批准）或第三方授权门 |
+| `run` | 检查排队中、运行中，或还没有 conclusion |
+| `none` | 该 PR 完全没有检查 |
+| `?` | rollup 解码失败 |
+
+- 检查按名字分组（StatusContext 用 `context`，两者都没有的条目单独一组），**只取每个名字最新的一轮**，重跑会取代被它顶掉的旧轮；有时间戳（`completedAt` / `startedAt`）按时间比，没有就取列表中靠后的那条。
+- `CANCELLED` / `STALE` 的一轮永远不算红。
+- `conclusion` 为空 / null，或 `status` 不是 `COMPLETED`，都算 `run`，不算 `fail`。
+- 优先级：`fail` → `blocked` → `run` → `pass`；红项压过一切，授权门压过“还在跑”，因为干等不会自己解除。
+- Vercel 检查失败、但链接指向 `vercel.com/git/authorize?team=…`（团队授权页）时按 `blocked` 处理，不算我们代码红。
+- 缺 `name`、缺 `conclusion`、缺链接的条目都被容忍：不会 panic，也不会凭空造结论；但无名红项仍然会让该 PR 变红。
+
+### 在等谁
+
+`WAITING` 与 `LAST` 两列排在 `BEHIND` 与 `UPDATED` 之间：
+
+- `WAITING`——下一步该谁动：`you`（冲突 / CI 红 / 有人要求修改，都在我们这边）· `maintainer`（等评审，或等维护者/第三方授权）· `ci`（检查还在跑）· `nobody`（没人等）· `?`（查询失败）。
+- `LAST`——该 PR 最新的一条评论或评审（作者 + 多久之前），没有则为 `-`。
+
+`--filter` 只保留一个档位（`all`、`conflict`、`ci-failing`、`changes-requested`、`behind`、`waiting`、`unverified`）；`--sort repo|number|updated|behind [--desc]` 按列排序而不是按风险顺序。未知值（`behind ?`、没有更新时间）在升降序里都沉底，同值按 ref 名兜底，所以两个方向都稳定；汇总行描述的是剩下的行。`--filter` 对 `--json` 同样生效，`--sort` 只影响表格。
+
+列：`REF`（`repo#number`）· `TITLE`（截断，按中日韩宽度计算）· `CONFLICT` · `CI`（`pass` / `fail` / `run` / `none` / `?`）· `REVIEW`（`approved` / `changes` / `required` / `none` / `?`）· `BEHIND`（提交数）· `WAITING`（`you` / `maintainer` / `ci` / `nobody` / `?`）· `LAST`（最新评论/评审的作者与时间）· `UPDATED`。仅当 stdout 是终端时显示 ANSI 颜色；`--no-color` 与 `NO_COLOR` 可关闭。
 
 单个 PR 查询失败不会隐藏其它行：该行保留，未知列显示 `?`，失败详情在底部汇总。
 
-真实运行（2026-12-12，标题由表格自行截断）：
+真实运行（2026-12-17，标题由表格自行截断）：
 
 ```
 $ pr-sync status
-REF                  TITLE                                     CONFLICT  CI     REVIEW    BEHIND  UPDATED
-desktop-cc-gui#1620  fix(pi): 压缩记录重载后折成灰色幕布行（…  CONFLICT  pass   none      8       54m
-desktop-cc-gui#1624  fix(history): 工作区历史收录压缩的 Code…  CONFLICT  pass   none      8       55m
-openui#1912          test(cli): cover package-manager detect…  ok        fail   required  12      1d
-desktop-cc-gui#1612  fix(markdown): 文件预览把本地图片解析成…  ok        pass   none      43      54m
-desktop-cc-gui#1627  fix(terminal): REG_MULTI_SZ 环境变量里…   ok        pass   none      18      55m
-desktop-cc-gui#1628  fix(codex): /compact 走 App Server 原生…  ok        pass   none      8       55m
+REF                  TITLE                                     CONFLICT  CI       REVIEW    BEHIND  WAITING     LAST              UPDATED
+cc-switch#10565      fix(windows): update globally installed…  ok        pass     required  98      maintainer  haveqqq 1d        1d
+desktop-cc-gui#1651  fix(commands): / 面板补上 CLI 内置与插…   ok        pass     none      23      nobody      -                 1h
+cc-switch#10628      fix(usage): include hidden reasoning ti…  ok        pass     required  12      maintainer  haveqqq 21h       21h
+openui#1912          test(cli): cover package-manager detect…  ok        blocked  required  0       maintainer  haveqqq 2h        2h
+SQLiteAnything#2     feat(es): 补齐 fuzzy / match_bool_prefi…  ok        none     none      0       nobody      -                 1d
 
-6 open PRs: 2 conflict · 1 CI failing · 0 changes requested · 3 behind · 0 waiting
+16 open PRs: 0 conflict · 1 CI failing · 0 changes requested · 4 behind · 11 waiting · 1 CI blocked on someone else
 ```
 
 `--json` 输出同样的数据，不做格式化：
@@ -74,7 +102,12 @@ desktop-cc-gui#1628  fix(codex): /compact 走 App Server 原生…  ok        pa
       "ci": "green",
       "review": "none",
       "behind": 8,
-      "updated_at": "2026-12-12T15:14:08Z"
+      "updated_at": "2026-12-12T15:14:08Z",
+      "risk": "conflict",
+      "waiting_on": "author",
+      "last_actor": "zhukunpenglinyutong",
+      "last_event": "review",
+      "last_activity_at": "2026-12-12T15:02:00Z"
     }
   ],
   "errors": []
@@ -83,7 +116,16 @@ desktop-cc-gui#1628  fix(codex): /compact 走 App Server 原生…  ok        pa
 
 `behind` 计算不出来时为 `-1`（表格里显示 `?`）。
 
-每行还带有 `head_branch` 与 `checks`（`statusCheckRollup` 的逐项明细：CheckRun 用 `name`，StatusContext 用 `context`，并附带状态与链接），`pr-sync ui` 用它们显示分支名和可展开的 CI 明细。
+每行还带有 `head_branch` 与 `checks`（`statusCheckRollup` 的逐项明细：CheckRun 用 `name`，StatusContext 用 `context`，并附带状态与链接），`pr-sync ui` 用它们显示分支名和可展开的 CI 明细，此外还有：
+
+| 字段 | 含义 |
+|------|------|
+| `risk` | 该行所属档位（`conflict`、`ci-failing`、`changes-requested`、`behind`、`waiting`、`unverified`） |
+| `waiting_on` | `author` / `maintainer` / `ci` / `nobody` / `unknown` |
+| `last_actor`、`last_event`、`last_activity_at` | 最新一条评论（`comment`）或评审（`review`）的作者与时间，没有则省略 |
+| `failed_checks` | `[{"name": …, "url": …}]`，按上面的判据筛出的红项，面板用它做行内列表 |
+
+活动信息来自 `gh api graphql` 的批量查询：每 20 个 PR 一次请求，不是每个 PR 一次；该请求失败时字段留空，其它一切照旧——它只是信息增强，不参与判据。
 
 ## ui
 
@@ -98,7 +140,8 @@ $ pr-sync ui
 pr-sync ui: http://127.0.0.1:8787 (limit 50, interval 30s) - Ctrl+C to stop
 ```
 
-- `GET /`——内嵌单页（无 CDN、无框架、离线可用）：顶部是 open / conflict / CI failing / changes requested / behind / waiting 汇总 chips（有查询失败时多一个 unverified），下面按与 `status` 相同的风险顺序（冲突 → CI 失败 → changes → behind → 等待 → unverified）每个 PR 一张卡片。卡片包含 PR 链接、head 分支、冲突/CI/评审/behind 徽章与更新时间；CI checks 可展开查看逐项明细。查询失败的 PR 以 `unverified` 保留并显示错误文本。
+- `GET /`——内嵌单页（无 CDN、无框架、离线可用）：顶部是 open / conflict / CI failing / changes requested / behind / waiting 汇总 chips（有查询失败时多一个 unverified），下面按与 `status` 相同的风险顺序（冲突 → CI 失败 → changes → behind → 等待 → unverified）每个 PR 一张卡片。卡片包含 PR 链接、head 分支、冲突/CI/评审/behind/**等待**徽章、最后一条评论/评审与更新时间；CI checks 可展开查看逐项明细，红项还会在行内直接列出（最多 3 个名字 + 「+N」，每个名字链到自己的 `detailsUrl`）。查询失败的 PR 以 `unverified` 保留并显示错误文本。
+- chips 是可点的筛选按钮：点一次只看该档位，再点一次取消（`待处理` 永远显示全部）。列表上方有排序条（仓库 / PR 号 / 最后更新 / 落后），点击在升序 → 降序 → 默认风险顺序之间循环，当前列与方向有明确标记（`aria-sort` + 箭头）。这两种交互都只用页面里已有的数据，点击不产生任何请求，也不影响轮询间隔。
 - `GET /api/status`——JSON 的 `prs` / `errors` 与 `status --json` 同构，额外带 `generated_at`、`summary`、`interval_seconds`。服务端缓存最近一次采集结果：`--interval` 内重复请求不会再次调用 `gh`；`GET /api/status?refresh=1` 强制立即重采。
 - `POST /api/refresh`——强制立即重采（页面上的 Refresh 按钮）。
 - 页面每隔 `--interval` 轮询 `/api/status`，显示上次更新时间，跟随 `prefers-color-scheme` 深浅色，窄屏可用。
@@ -179,7 +222,7 @@ pr-sync sync-fork [--repo PATH] [--branch BRANCH] [--dry-run] [--yes]
 - GitHub 的 `mergeable` 是惰性计算：刚更新的 PR 可能返回 `UNKNOWN`（显示 `?`），过几秒再跑。
 - 状态是逐 PR 扇出（并发 4），不是单条 GraphQL——这正是单行失败不影响其它的原因。
 - 旧版 Windows 控制台未启用 VT processing 时用 `--no-color`；Windows Terminal、git-bash、mintty 都正常。
-- `status` 无缓存：每次运行花费 `1 + 2N` 次 gh 调用；`ui` 会把最近一次采集结果缓存 `--interval`，期间页面与 API 请求不再产生 gh 调用。
+- `status` 无缓存：每次运行花费 `1 + 2N + ceil(N/20)` 次 gh 调用（列表 1 次、每个 PR 两次 PR/compare、每 20 个 PR 一次批量 GraphQL 取最后评论/评审）；`ui` 会把最近一次采集结果缓存 `--interval`，期间页面与 API 请求不再产生 gh 调用。
 - `ui` 返回与 `status` 相同的逐 PR 数据（外加 `head_branch` 与 `checks`）；CI 明细来自同一份 `statusCheckRollup`，查询失败的 PR 没有 checks 可展开。
 
 ## 测试
@@ -201,7 +244,14 @@ gofmt -l . && go vet ./...
 | `TestRebaseDryRun` | 打印命令，本地与远端 ref 均不变 |
 | `TestRebaseRefusesDetachedHEAD` / `RefusesForeignPR` / `RefusesWrongRepository` / `RefusesNonInteractiveWithoutYes` / `AcceptsForkCloneOrigin` | 各道防线 |
 | `TestSyncFork*` | dry run 无副作用；apply 快进并推送；非 fork 与已分叉分支被拒绝 |
-| `TestCollect*` | 风险顺序、单 PR 失败隔离、`--json` 形状、`--limit` 透传、`head_branch` / `checks` |
+| `TestCollect*` | 风险顺序、单 PR 失败隔离、`--json` 形状、`--limit` 透传、`head_branch` / `checks`、批量活动请求只发一次、`waiting_on` / `failed_checks` |
+| `TestCIFromChecksNewestRunPerNameWins` | 被取代的 `CANCELLED` 轮不算红、重跑取代旧轮、`STALE` 忽略 |
+| `TestCIFromChecksInFlightIsNotAFailure` / `TestCIFromChecksBlockedByOwner` | 空 conclusion 算 `run`、红项优先；`ACTION_REQUIRED` 与 Vercel 授权链算 `blocked`，真实 Vercel 构建失败仍算红 |
+| `TestCIFromChecksDirtyEntries` | 缺 name / 缺 conclusion / 缺链接：不 panic，不编造结论 |
+| `TestFailedChecksExtraction` / `TestWaitingOf` | 行内红项列表排除 pending 与授权门；每行的等在谁 |
+| `TestFilterRows` / `TestSortRowsBy` / `TestSortRowsByIsDeterministic` | 档位筛选、默认顺序、升降序、未知值沉底、平局稳定 |
+| `TestAttachActivity*` / `TestActivityQueryAliasesAndGuards` | 别名批量（25 行 → 2 次请求）、非法 ref 跳过、失败静默 |
+| `TestViewControlsAreWired`（`internal/ui`） | 页面里 chips 筛选与表头排序确实接上 |
 | `TestSummarize*` | 汇总各档之和等于 open，包含只丢失单项信息的错误行 |
 | `TestUI*`（`internal/ui`） | 离线内嵌页、中英文案表（键一致、无未用键、无漏翻硬编码）与 中文 / EN 切换入口、`/api/status` JSON 与 interval 内缓存、强制刷新、错误/超时路径、并发请求只采集一次 |
 | `TestParseUIFlags*` / `TestRunUIServes*` | CLI 参数解析与校验、接假 gh 的真实服务、缓存状态、刷新、优雅退出 |

@@ -275,3 +275,112 @@ func TestRenderTableHandlesFailedRows(t *testing.T) {
 		t.Fatalf("failed row not marked:\n%s", text)
 	}
 }
+
+func TestRunStatusTableShowsWaitingAndActivity(t *testing.T) {
+	swapGH(t, statusGH(t, []string{"1", "2", "3"}))
+	var out, errOut bytes.Buffer
+	if code := run([]string{"status", "--no-color"}, &out, &errOut); code != exitOK {
+		t.Fatalf("exit code = %d\n%s", code, errOut.String())
+	}
+	text := out.String()
+	for _, want := range []string{"WAITING", "LAST", "maintainer", "you"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("table missing %q:\n%s", want, text)
+		}
+	}
+	// No activity could be fetched in this fixture, so the column stays "-".
+	if !strings.Contains(text, "-") {
+		t.Fatalf("activity column not rendered:\n%s", text)
+	}
+}
+
+func TestRunStatusFilterAndSort(t *testing.T) {
+	swapGH(t, statusGH(t, []string{"1", "2", "3"}))
+	var out, errOut bytes.Buffer
+	if code := run([]string{"status", "--no-color", "--filter", "conflict"}, &out, &errOut); code != exitOK {
+		t.Fatalf("exit code = %d\n%s", code, errOut.String())
+	}
+	text := out.String()
+	if !strings.Contains(text, "widget#2") || strings.Contains(text, "widget#1") {
+		t.Fatalf("filter kept the wrong rows:\n%s", text)
+	}
+	if !strings.Contains(text, "1 open PR:") {
+		t.Fatalf("summary should describe the filtered rows:\n%s", text)
+	}
+
+	out.Reset()
+	errOut.Reset()
+	if code := run([]string{"status", "--no-color", "--sort", "number", "--desc"}, &out, &errOut); code != exitOK {
+		t.Fatalf("exit code = %d\n%s", code, errOut.String())
+	}
+	text = out.String()
+	if !(strings.Index(text, "widget#3") < strings.Index(text, "widget#2") && strings.Index(text, "widget#2") < strings.Index(text, "widget#1")) {
+		t.Fatalf("sort did not apply:\n%s", text)
+	}
+
+	// Bad values are usage errors, not crashes.
+	for _, args := range [][]string{
+		{"status", "--filter", "nope"},
+		{"status", "--sort", "nope"},
+	} {
+		var o, e bytes.Buffer
+		if code := run(args, &o, &e); code != exitUsage {
+			t.Errorf("run(%v) = %d, want %d", args, code, exitUsage)
+		}
+	}
+}
+
+func TestRunStatusDirtyRollupKeepsRendering(t *testing.T) {
+	swapGH(t, func(args ...string) ([]byte, error) {
+		switch {
+		case len(args) > 1 && args[0] == "search":
+			return []byte(`[{"number":1,"title":"dirty","url":"u","updatedAt":"2026-12-12T10:00:00Z","repository":{"nameWithOwner":"acme/widget"}}]`), nil
+		case len(args) > 2 && args[0] == "pr" && args[1] == "view":
+			// No name on one check, null conclusion on another, no detailsUrl at all.
+			return []byte(`{"number":1,"title":"dirty","url":"u","updatedAt":"2026-12-12T10:00:00Z",
+				"baseRefName":"main","headRefName":"b1","mergeable":"MERGEABLE","mergeStateStatus":"CLEAN",
+				"reviewDecision":"","statusCheckRollup":[
+					{"__typename":"CheckRun","status":"COMPLETED","conclusion":null},
+					{"__typename":"CheckRun","status":"COMPLETED","conclusion":"FAILURE"},
+					{"__typename":"StatusContext","state":"FAILURE","targetUrl":"https://vercel.com/git/authorize?team=x"}
+				],
+				"author":{"login":"me"},"headRepositoryOwner":{"login":"me"}}`), nil
+		case len(args) > 1 && args[0] == "api" && strings.Contains(args[1], "/compare/"):
+			return []byte(`{"ahead_by":1,"behind_by":2}`), nil
+		}
+		return nil, fmt.Errorf("unexpected gh call %v", args)
+	})
+	var out, errOut bytes.Buffer
+	if code := run([]string{"status", "--no-color"}, &out, &errOut); code != exitOK {
+		t.Fatalf("exit code = %d\n%s", code, errOut.String())
+	}
+	text := out.String()
+	if !strings.Contains(text, "widget#1") || !strings.Contains(text, "FAIL") && !strings.Contains(text, "fail") {
+		t.Fatalf("dirty row did not render:\n%s", text)
+	}
+	if !strings.Contains(text, "2") { // behind count still shown
+		t.Fatalf("behind missing:\n%s", text)
+	}
+
+	var jsonOut bytes.Buffer
+	errOut.Reset()
+	if code := run([]string{"status", "--json"}, &jsonOut, &errOut); code != exitOK {
+		t.Fatalf("json exit code = %d\n%s", code, errOut.String())
+	}
+	var got struct {
+		PRs []struct {
+			CI           string `json:"ci"`
+			Risk         string `json:"risk"`
+			WaitingOn    string `json:"waiting_on"`
+			FailedChecks []struct {
+				Name string `json:"name"`
+			} `json:"failed_checks"`
+		} `json:"prs"`
+	}
+	if err := json.Unmarshal(jsonOut.Bytes(), &got); err != nil {
+		t.Fatalf("invalid JSON: %v\n%s", err, jsonOut.String())
+	}
+	if len(got.PRs) != 1 || got.PRs[0].CI != "failing" || got.PRs[0].WaitingOn != "author" {
+		t.Fatalf("json row = %+v", got.PRs)
+	}
+}

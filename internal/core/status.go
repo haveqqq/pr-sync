@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"sort"
+	"strings"
 	"time"
 )
 
@@ -14,6 +15,10 @@ const (
 	CIGreen   CIState = "green"
 	CIFailing CIState = "failing"
 	CIPending CIState = "pending"
+	// CIBlocked means the only thing standing in the way is somebody else's
+	// action: a maintainer approval gate (ACTION_REQUIRED) or a third-party
+	// authorization page (e.g. a Vercel team invite). It is not our code.
+	CIBlocked CIState = "blocked_by_owner"
 	CINone    CIState = "none"
 	CIUnknown CIState = "unknown"
 )
@@ -49,42 +54,196 @@ type Check struct {
 	State      string `json:"state,omitempty"`
 	DetailsURL string `json:"detailsUrl,omitempty"`
 	TargetURL  string `json:"targetUrl,omitempty"`
+	// StartedAt/CompletedAt are what gh returns for a CheckRun; they decide
+	// which run of a re-run check is the newest. Absent is fine.
+	StartedAt   time.Time `json:"startedAt,omitempty"`
+	CompletedAt time.Time `json:"completedAt,omitempty"`
 }
 
-// CIFromChecks folds individual checks into one verdict. Failing wins over
-// pending, pending over green; an empty rollup is CINone.
+// ciVerdict is one check's contribution to the rolled-up state.
+type ciVerdict int
+
+const (
+	verdictOK ciVerdict = iota
+	verdictPending
+	verdictBlocked
+	verdictRed
+)
+
+// CIFromChecks folds individual checks into one verdict.
+//
+// Checks are grouped by name (StatusContext entries group by context, entries
+// with neither are kept apart) and only the newest run of each name counts, so
+// a re-run replaces the run it supersedes. Superseded runs — CANCELLED, STALE
+// — never make a PR red. Red outranks "needs an owner/third party", which
+// outranks "still running", which outranks green; an empty rollup is CINone.
 func CIFromChecks(checks []Check) CIState {
 	if len(checks) == 0 {
 		return CINone
 	}
-	var pending bool
-	for _, c := range checks {
-		if c.TypeName == "StatusContext" {
-			switch c.State {
-			case "FAILURE", "ERROR":
-				return CIFailing
-			case "PENDING", "":
-				pending = true
-			}
-			continue
-		}
-		switch c.Conclusion {
-		case "FAILURE", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE":
-			return CIFailing
-		case "SUCCESS", "NEUTRAL", "SKIPPED":
-			// nothing to do
-		default:
-			// empty conclusion, or an in-flight run
-			pending = true
-		}
-		if c.Status != "" && c.Status != "COMPLETED" {
+	latest := latestPerName(checks)
+	var red, blocked, pending bool
+	for _, c := range latest {
+		switch verdictOf(c) {
+		case verdictRed:
+			red = true
+		case verdictBlocked:
+			blocked = true
+		case verdictPending:
 			pending = true
 		}
 	}
-	if pending {
+	switch {
+	case red:
+		return CIFailing
+	case blocked:
+		return CIBlocked
+	case pending:
+		return CIPending
+	case len(latest) == 0:
+		// Every run was cancelled or stale: there is no verdict to report.
 		return CIPending
 	}
 	return CIGreen
+}
+
+// checkKey is the name a check is grouped under. StatusContext entries use
+// their context; entries with neither name nor context get no key and are
+// therefore never merged with another entry.
+func checkKey(c Check) (string, bool) {
+	if name := strings.TrimSpace(c.Name); name != "" {
+		return name, true
+	}
+	if ctx := strings.TrimSpace(c.Context); ctx != "" {
+		return ctx, true
+	}
+	return "", false
+}
+
+// superseded reports a run that lost to a newer one and must not be judged.
+func superseded(c Check) bool {
+	return c.Conclusion == "CANCELLED" || c.Conclusion == "STALE"
+}
+
+// checkTime is the best timestamp a check carries.
+func checkTime(c Check) time.Time {
+	if !c.CompletedAt.IsZero() {
+		return c.CompletedAt
+	}
+	return c.StartedAt
+}
+
+// newerCheck reports whether a (at index ai) is newer than b (at index bi).
+// Timestamps decide when both entries have one; otherwise the later entry in
+// the rollup wins, which is how gh lists a re-run after the run it replaced.
+func newerCheck(a Check, ai int, b Check, bi int) bool {
+	ta, tb := checkTime(a), checkTime(b)
+	if !ta.IsZero() || !tb.IsZero() {
+		if tb.IsZero() {
+			return true
+		}
+		if ta.IsZero() {
+			return false
+		}
+		if !ta.Equal(tb) {
+			return ta.After(tb)
+		}
+	}
+	return ai > bi
+}
+
+// latestPerName keeps the newest run of every check name, dropping the runs
+// they superseded. Order follows the first appearance of each name.
+func latestPerName(checks []Check) []Check {
+	keys := make([]string, 0, len(checks))
+	best := make(map[string]Check, len(checks))
+	bestAt := make(map[string]int, len(checks))
+	for i, c := range checks {
+		if superseded(c) {
+			continue
+		}
+		key, ok := checkKey(c)
+		if !ok {
+			// Nameless entry: its own group, so it still counts but never
+			// displaces a named check.
+			key = fmt.Sprintf("\x00%d", i)
+		}
+		prev, seen := best[key]
+		if !seen {
+			keys = append(keys, key)
+			best[key], bestAt[key] = c, i
+			continue
+		}
+		if newerCheck(c, i, prev, bestAt[key]) {
+			best[key], bestAt[key] = c, i
+		}
+	}
+	out := make([]Check, 0, len(keys))
+	for _, k := range keys {
+		out = append(out, best[k])
+	}
+	return out
+}
+
+// thirdPartyBlocked reports a failing check that really is a third-party
+// authorization gate: a Vercel check whose link points at the team-invite
+// page. The build itself never ran, so it says nothing about our code.
+func thirdPartyBlocked(c Check) bool {
+	url := strings.ToLower(c.DetailsURL + " " + c.TargetURL)
+	if !strings.Contains(url, "vercel.com") {
+		return false
+	}
+	name := strings.ToLower(c.Name + " " + c.Context)
+	if !strings.Contains(name, "vercel") {
+		return false
+	}
+	return strings.Contains(url, "authoriz") || strings.Contains(url, "team=")
+}
+
+// verdictOf judges one check. Missing fields are normal in real rollups: a
+// check without a name, without a conclusion or without a link must not panic
+// and must not be counted as a failure.
+func verdictOf(c Check) ciVerdict {
+	if c.TypeName == "StatusContext" || (c.TypeName == "" && c.State != "") {
+		switch c.State {
+		case "FAILURE", "ERROR":
+			if thirdPartyBlocked(c) {
+				return verdictBlocked
+			}
+			return verdictRed
+		case "SUCCESS":
+			return verdictOK
+		}
+		// PENDING, EXPECTED, empty or an unknown state: no verdict yet.
+		return verdictPending
+	}
+	switch c.Conclusion {
+	case "FAILURE", "TIMED_OUT", "STARTUP_FAILURE":
+		if thirdPartyBlocked(c) {
+			return verdictBlocked
+		}
+		return verdictRed
+	case "ACTION_REQUIRED":
+		return verdictBlocked
+	case "SUCCESS", "NEUTRAL", "SKIPPED":
+		return verdictOK
+	}
+	// Empty/null conclusion, or a run that has not completed.
+	return verdictPending
+}
+
+// FailedChecks lists the checks that make a rollup red, newest run per name,
+// with pending and owner-gated entries removed. It feeds the panel's inline
+// "failed: …" list, so the page and the table never disagree about red.
+func FailedChecks(checks []Check) []Check {
+	latest := latestPerName(checks)
+	out := make([]Check, 0, len(latest))
+	for _, c := range latest {
+		if verdictOf(c) == verdictRed {
+			out = append(out, c)
+		}
+	}
+	return out
 }
 
 // ParseRollup decodes gh's statusCheckRollup field (which may be null) into
@@ -136,6 +295,62 @@ func ConflictFrom(mergeable, mergeState string) ConflictState {
 	return ConflictNo
 }
 
+// WaitingOn names who has to act next on a PR.
+type WaitingOn string
+
+const (
+	// WaitAuthor means the next move is ours: a conflict, red CI, or review
+	// changes on our own PR.
+	WaitAuthor WaitingOn = "author"
+	// WaitMaintainer means we are waiting for a maintainer: a review, plus
+	// approval or third-party authorization gates (CIBlocked).
+	WaitMaintainer WaitingOn = "maintainer"
+	// WaitCI means the checks are still running.
+	WaitCI      WaitingOn = "ci"
+	WaitNobody  WaitingOn = "nobody"
+	WaitUnknown WaitingOn = "unknown"
+)
+
+// WaitingOf decides who the PR is waiting for, from what is already known
+// about its row. Our own action outranks everything, because it is the only
+// thing we can actually do something about.
+func WaitingOf(r Row) WaitingOn {
+	switch {
+	case r.Conflict == ConflictYes, r.CI == CIFailing, r.Review == ReviewChanges:
+		return WaitAuthor
+	case r.CI == CIBlocked:
+		return WaitMaintainer
+	case r.CI == CIPending:
+		return WaitCI
+	case r.Review == ReviewRequired:
+		return WaitMaintainer
+	case r.CI == CIUnknown, r.Conflict == ConflictUnknown, r.Review == ReviewUnknown:
+		return WaitUnknown
+	}
+	return WaitNobody
+}
+
+// Label is the short form the status table shows.
+func (w WaitingOn) Label() string {
+	switch w {
+	case WaitAuthor:
+		return "you"
+	case WaitMaintainer:
+		return "maintainer"
+	case WaitCI:
+		return "ci"
+	case WaitNobody:
+		return "nobody"
+	}
+	return "?"
+}
+
+// FailedCheck is one red check, as the panel lists it.
+type FailedCheck struct {
+	Name string `json:"name"`
+	URL  string `json:"url,omitempty"`
+}
+
 // Row is one PR's status line.
 type Row struct {
 	Ref        Ref           `json:"ref"`
@@ -149,15 +364,26 @@ type Row struct {
 	Review     ReviewState   `json:"review"`
 	Behind     int           `json:"behind"` // -1 when unknown
 	Updated    time.Time     `json:"updated_at"`
-	Checks     []Check       `json:"checks,omitempty"`
-	Error      string        `json:"error,omitempty"`
+	// Risk is the bucket this row sorts into, as RiskOf names it; the panel
+	// filters and colours rows with it. Empty when the row was built without
+	// a collection (the page then falls back to its own mapping).
+	Risk         string        `json:"risk,omitempty"`
+	WaitingOn    WaitingOn     `json:"waiting_on"`
+	LastActor    string        `json:"last_actor,omitempty"`
+	LastEvent    string        `json:"last_event,omitempty"` // "comment" or "review"
+	LastActivity *time.Time    `json:"last_activity_at,omitempty"`
+	Checks       []Check       `json:"checks,omitempty"`
+	FailedChecks []FailedCheck `json:"failed_checks,omitempty"`
+	Error        string        `json:"error,omitempty"`
 }
 
-// Summary counts rows per risk bucket. The buckets add up to Open.
+// Summary counts rows per risk bucket. The buckets add up to Open; CIBlocked
+// is an extra, overlapping count of rows nobody on our side can unblock.
 type Summary struct {
 	Open       int `json:"open"`
 	Conflict   int `json:"conflict"`
 	CIFailing  int `json:"ci_failing"`
+	CIBlocked  int `json:"ci_blocked"`
 	Changes    int `json:"changes_requested"`
 	Behind     int `json:"behind"`
 	Waiting    int `json:"waiting"`
@@ -168,6 +394,9 @@ type Summary struct {
 func Summarize(rows []Row) Summary {
 	s := Summary{Open: len(rows)}
 	for _, r := range rows {
+		if r.CI == CIBlocked {
+			s.CIBlocked++
+		}
 		switch RiskOf(r) {
 		case RiskConflict:
 			s.Conflict++
@@ -303,6 +532,8 @@ func (c CIState) Label() string {
 		return "fail"
 	case CIPending:
 		return "run"
+	case CIBlocked:
+		return "blocked"
 	case CINone:
 		return "none"
 	}

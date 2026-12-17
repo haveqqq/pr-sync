@@ -227,3 +227,195 @@ func repos(rows []core.Row) []string {
 	}
 	return out
 }
+
+// ---- CI judgement: newest run per check name, dirty data, owner gates ----
+
+func ts(min int) time.Time { return time.Date(2026, 12, 17, 2, min, 0, 0, time.UTC) }
+
+func TestCIFromChecksNewestRunPerNameWins(t *testing.T) {
+	run := func(name, conclusion string, at time.Time, url string) core.Check {
+		return core.Check{TypeName: "CheckRun", Name: name, Status: "COMPLETED",
+			Conclusion: conclusion, CompletedAt: at, DetailsURL: url}
+	}
+	url := func(n string, id string) string {
+		return "https://github.com/o/r/actions/runs/" + id + "/job/1"
+	}
+	cases := []struct {
+		name   string
+		checks []core.Check
+		want   core.CIState
+	}{
+		// Real case: desktop-cc-gui#1651 — a cancelled run superseded by a rerun.
+		{"cancelled run superseded by success", []core.Check{
+			run("frontend-invariants", "CANCELLED", ts(52), url("frontend-invariants", "49962880245")),
+			run("frontend-invariants", "SUCCESS", ts(53), url("frontend-invariants", "49962928586")),
+			run("check-base-branch", "SUCCESS", ts(52), url("check-base-branch", "49962880243")),
+		}, core.CIGreen},
+		// Same shape without timestamps: the later entry in the list is the newest.
+		{"no timestamps falls back to list order", []core.Check{
+			run("frontend-invariants", "CANCELLED", time.Time{}, url("frontend-invariants", "49962880245")),
+			run("frontend-invariants", "SUCCESS", time.Time{}, url("frontend-invariants", "49962928586")),
+		}, core.CIGreen},
+		{"newest run is the red one", []core.Check{
+			run("build", "SUCCESS", ts(10), ""),
+			run("build", "FAILURE", ts(20), ""),
+		}, core.CIFailing},
+		{"rerun in flight beats older success", []core.Check{
+			run("build", "SUCCESS", ts(10), ""),
+			{TypeName: "CheckRun", Name: "build", Status: "IN_PROGRESS", StartedAt: ts(20)},
+		}, core.CIPending},
+		{"stale run is ignored", []core.Check{
+			{TypeName: "CheckRun", Name: "build", Status: "COMPLETED", Conclusion: "STALE", CompletedAt: ts(5)},
+			run("build", "SUCCESS", ts(10), ""),
+		}, core.CIGreen},
+		{"every run cancelled is no verdict", []core.Check{
+			run("build", "CANCELLED", ts(5), ""),
+		}, core.CIPending},
+	}
+	for _, tc := range cases {
+		if got := core.CIFromChecks(tc.checks); got != tc.want {
+			t.Errorf("%s: CIFromChecks = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestCIFromChecksInFlightIsNotAFailure(t *testing.T) {
+	cases := []struct {
+		name   string
+		checks []core.Check
+		want   core.CIState
+	}{
+		// Real case: t8y2/dbx#17212 — many checks still running, conclusion null.
+		{"null conclusions are pending", []core.Check{
+			{TypeName: "CheckRun", Name: "rust-fmt-clippy", Status: "IN_PROGRESS"},
+			{TypeName: "CheckRun", Name: "rust-test", Status: "COMPLETED", Conclusion: ""},
+			{TypeName: "CheckRun", Name: "queued", Status: "QUEUED"},
+			{TypeName: "CheckRun", Name: "frontend", Status: "COMPLETED", Conclusion: "SUCCESS"},
+		}, core.CIPending},
+		{"red wins over running", []core.Check{
+			{TypeName: "CheckRun", Name: "rust-fmt-clippy", Status: "IN_PROGRESS"},
+			{TypeName: "CheckRun", Name: "cnb", Status: "COMPLETED", Conclusion: "FAILURE"},
+		}, core.CIFailing},
+		{"status context pending", []core.Check{
+			{TypeName: "StatusContext", Context: "ci/lint", State: "PENDING"},
+			{TypeName: "CheckRun", Name: "frontend", Status: "COMPLETED", Conclusion: "SUCCESS"},
+		}, core.CIPending},
+	}
+	for _, tc := range cases {
+		if got := core.CIFromChecks(tc.checks); got != tc.want {
+			t.Errorf("%s: CIFromChecks = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestCIFromChecksBlockedByOwner(t *testing.T) {
+	vercelAuth := core.Check{
+		TypeName: "StatusContext", Context: "Vercel", State: "FAILURE",
+		TargetURL: "https://vercel.com/git/authorize?team=thesys-devs&slug=thesys-devs&teamId=team_VFrH0y6CmDLp2ZhQmgA485os&type=github",
+	}
+	vercelBuild := core.Check{
+		TypeName: "StatusContext", Context: "Vercel", State: "FAILURE",
+		TargetURL: "https://vercel.com/thesysdev/openui/3Hbz9abc",
+	}
+	cases := []struct {
+		name   string
+		checks []core.Check
+		want   core.CIState
+	}{
+		// Real case: thesysdev/openui#1912 — the only red check is a team invite.
+		{"vercel team authorization", []core.Check{vercelAuth}, core.CIBlocked},
+		{"action required", []core.Check{
+			{TypeName: "CheckRun", Name: "deploy", Status: "COMPLETED", Conclusion: "ACTION_REQUIRED"},
+		}, core.CIBlocked},
+		{"a real vercel build failure stays red", []core.Check{vercelBuild}, core.CIFailing},
+		{"red wins over owner gate", []core.Check{
+			{TypeName: "CheckRun", Name: "build", Status: "COMPLETED", Conclusion: "FAILURE"},
+			{TypeName: "CheckRun", Name: "deploy", Status: "COMPLETED", Conclusion: "ACTION_REQUIRED"},
+		}, core.CIFailing},
+		{"owner gate wins over running", []core.Check{
+			vercelAuth,
+			{TypeName: "CheckRun", Name: "build", Status: "IN_PROGRESS"},
+		}, core.CIBlocked},
+	}
+	for _, tc := range cases {
+		if got := core.CIFromChecks(tc.checks); got != tc.want {
+			t.Errorf("%s: CIFromChecks = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+	if got := core.CIBlocked.Label(); got != "blocked" {
+		t.Errorf("blocked label = %q", got)
+	}
+}
+
+// TestCIFromChecksDirtyEntries is the regression test for a rollup entry that
+// has no name (or no conclusion, or no detailsUrl): the verdict must still be
+// computed and nothing may panic.
+func TestCIFromChecksDirtyEntries(t *testing.T) {
+	cases := []struct {
+		name   string
+		checks []core.Check
+		want   core.CIState
+	}{
+		{"nameless failure still counts", []core.Check{{Conclusion: "FAILURE"}}, core.CIFailing},
+		{"nameless success", []core.Check{{Conclusion: "SUCCESS"}, {Name: "build", Conclusion: "SUCCESS"}}, core.CIGreen},
+		{"nameless empty entry", []core.Check{{}}, core.CIPending},
+		{"missing conclusion and detailsUrl", []core.Check{{TypeName: "CheckRun", Name: "x", Status: "COMPLETED"}}, core.CIPending},
+		{"only context, no name", []core.Check{
+			{TypeName: "StatusContext", Context: "ci/lint", State: "SUCCESS"},
+		}, core.CIGreen},
+	}
+	for _, tc := range cases {
+		if got := core.CIFromChecks(tc.checks); got != tc.want {
+			t.Errorf("%s: CIFromChecks = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+	// A truly empty rollup is still "no CI" rather than "pending".
+	if got := core.CIFromChecks(nil); got != core.CINone {
+		t.Errorf("empty rollup = %q", got)
+	}
+	// Two nameless entries must not be merged into one group.
+	got, err := core.CIFromRollup([]byte(`[{"conclusion":null},{"conclusion":"SUCCESS"},{"detailsUrl":"https://x"}]`))
+	if err != nil || got != core.CIPending {
+		t.Fatalf("dirty rollup = %q, %v (want pending)", got, err)
+	}
+}
+
+func TestWaitingOf(t *testing.T) {
+	mk := func(conflict core.ConflictState, ci core.CIState, review core.ReviewState) core.Row {
+		return core.Row{Conflict: conflict, CI: ci, Review: review}
+	}
+	cases := []struct {
+		name string
+		row  core.Row
+		want core.WaitingOn
+	}{
+		{"conflict needs us", mk(core.ConflictYes, core.CIGreen, core.ReviewNone), core.WaitAuthor},
+		{"red ci needs us", mk(core.ConflictNo, core.CIFailing, core.ReviewNone), core.WaitAuthor},
+		{"changes requested needs us", mk(core.ConflictNo, core.CIGreen, core.ReviewChanges), core.WaitAuthor},
+		{"owner gate waits on maintainer", mk(core.ConflictNo, core.CIBlocked, core.ReviewNone), core.WaitMaintainer},
+		{"running ci", mk(core.ConflictNo, core.CIPending, core.ReviewNone), core.WaitCI},
+		{"review required", mk(core.ConflictNo, core.CIGreen, core.ReviewRequired), core.WaitMaintainer},
+		{"approved and green", mk(core.ConflictNo, core.CIGreen, core.ReviewApproved), core.WaitNobody},
+		{"no gate at all", mk(core.ConflictNo, core.CINone, core.ReviewNone), core.WaitNobody},
+		{"lookup failed", core.Row{Conflict: core.ConflictUnknown, CI: core.CIUnknown}, core.WaitUnknown},
+	}
+	for _, tc := range cases {
+		if got := core.WaitingOf(tc.row); got != tc.want {
+			t.Errorf("%s: WaitingOf = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+	for _, want := range []struct {
+		state core.WaitingOn
+		label string
+	}{
+		{core.WaitAuthor, "you"},
+		{core.WaitMaintainer, "maintainer"},
+		{core.WaitCI, "ci"},
+		{core.WaitNobody, "nobody"},
+		{core.WaitUnknown, "?"},
+	} {
+		if got := want.state.Label(); got != want.label {
+			t.Errorf("WaitingOn(%q).Label() = %q, want %q", want.state, got, want.label)
+		}
+	}
+}

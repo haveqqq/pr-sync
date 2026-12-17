@@ -76,19 +76,25 @@ func sampleCollection() core.Collection {
 // apiRow mirrors one row of the status --json output (Ref marshals to a
 // string, so it cannot be decoded back into core.Row directly).
 type apiRow struct {
-	Ref        string       `json:"ref"`
-	Repo       string       `json:"repo"`
-	Number     int          `json:"number"`
-	Title      string       `json:"title"`
-	URL        string       `json:"url"`
-	HeadBranch string       `json:"head_branch"`
-	Conflict   string       `json:"conflict"`
-	CI         string       `json:"ci"`
-	Review     string       `json:"review"`
-	Behind     int          `json:"behind"`
-	UpdatedAt  time.Time    `json:"updated_at"`
-	Checks     []core.Check `json:"checks"`
-	Error      string       `json:"error"`
+	Ref          string             `json:"ref"`
+	Repo         string             `json:"repo"`
+	Number       int                `json:"number"`
+	Title        string             `json:"title"`
+	URL          string             `json:"url"`
+	HeadBranch   string             `json:"head_branch"`
+	Conflict     string             `json:"conflict"`
+	CI           string             `json:"ci"`
+	Review       string             `json:"review"`
+	Behind       int                `json:"behind"`
+	UpdatedAt    time.Time          `json:"updated_at"`
+	Risk         string             `json:"risk"`
+	WaitingOn    string             `json:"waiting_on"`
+	LastActor    string             `json:"last_actor"`
+	LastEvent    string             `json:"last_event"`
+	LastActivity string             `json:"last_activity_at"`
+	Checks       []core.Check       `json:"checks"`
+	FailedChecks []core.FailedCheck `json:"failed_checks"`
+	Error        string             `json:"error"`
 }
 
 type statusBody struct {
@@ -404,5 +410,43 @@ func TestConcurrentRequestsShareOneCollection(t *testing.T) {
 		if code != http.StatusOK {
 			t.Fatalf("request %d = %d, want 200", i, code)
 		}
+	}
+}
+
+// TestStatusJSONCarriesViewFields pins the JSON keys the page filters, sorts
+// and renders by: they are the contract between the collector and the panel.
+func TestStatusJSONCarriesViewFields(t *testing.T) {
+	when := time.Date(2026, 12, 17, 2, 0, 0, 0, time.UTC)
+	c := &collector{fn: func(context.Context) (core.Collection, error) {
+		return core.Collection{Rows: []core.Row{{
+			Ref: core.Ref{Owner: "acme", Repo: "widget", Number: 5}, Repo: "acme/widget", Number: 5,
+			Title: "blocked by an owner gate", URL: "https://github.com/acme/widget/pull/5",
+			Conflict: core.ConflictNo, CI: core.CIBlocked, Review: core.ReviewRequired, Behind: 4,
+			Updated:      when,
+			Risk:         core.RiskBehind.String(),
+			WaitingOn:    core.WaitMaintainer,
+			LastActor:    "alice",
+			LastEvent:    "review",
+			LastActivity: &when,
+			FailedChecks: []core.FailedCheck{{Name: "build", URL: "https://ci/build"}},
+		}}}, nil
+	}}
+	h := ui.NewServer(ui.Options{Collect: c.Collect}).Handler()
+	body := decodeStatus(t, serve(h, http.MethodGet, "/api/status"))
+	if len(body.PRs) != 1 {
+		t.Fatalf("prs = %+v", body.PRs)
+	}
+	row := body.PRs[0]
+	if row.CI != "blocked_by_owner" || row.Risk != "behind" || row.WaitingOn != "maintainer" {
+		t.Fatalf("row = %+v", row)
+	}
+	if row.LastActor != "alice" || row.LastEvent != "review" || row.LastActivity == "" {
+		t.Fatalf("activity = %+v", row)
+	}
+	if len(row.FailedChecks) != 1 || row.FailedChecks[0].Name != "build" || row.FailedChecks[0].URL != "https://ci/build" {
+		t.Fatalf("failed_checks = %+v", row.FailedChecks)
+	}
+	if body.Summary.CIBlocked != 1 || body.Summary.Behind != 1 {
+		t.Fatalf("summary = %+v", body.Summary)
 	}
 }

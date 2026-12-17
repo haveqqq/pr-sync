@@ -127,6 +127,12 @@ func Collect(ctx context.Context, gh Runner, opts CollectOptions) (Collection, e
 		}(i, ref, rows[i])
 	}
 	wg.Wait()
+	for i := range rows {
+		rows[i].Risk = RiskOf(rows[i]).String()
+		rows[i].WaitingOn = WaitingOf(rows[i])
+		rows[i].FailedChecks = failedCheckList(rows[i].Checks)
+	}
+	attachActivity(ctx, gh, rows)
 
 	SortRows(rows)
 	c := Collection{Rows: rows}
@@ -182,6 +188,26 @@ func collectOne(ctx context.Context, gh Runner, ref Ref, row Row) Row {
 	}
 	row.Behind = cmp.BehindBy
 	return row
+}
+
+// failedCheckList turns the red checks of a rollup into the short list the
+// panel shows inline. Nameless entries still count towards the verdict but
+// cannot be named in the list.
+func failedCheckList(checks []Check) []FailedCheck {
+	red := FailedChecks(checks)
+	out := make([]FailedCheck, 0, len(red))
+	for _, c := range red {
+		name, ok := checkKey(c)
+		if !ok {
+			continue
+		}
+		url := c.DetailsURL
+		if url == "" {
+			url = c.TargetURL
+		}
+		out = append(out, FailedCheck{Name: name, URL: url})
+	}
+	return out
 }
 
 // compareBehind asks the compare API how far head is behind base.

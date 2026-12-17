@@ -29,7 +29,7 @@ Requires `gh auth login` to have been run. `pr-sync status` and `pr-sync ui` are
 ## status
 
 ```
-pr-sync status [--json] [--limit 50] [--no-color]
+pr-sync status [--json] [--limit 50] [--no-color] [--filter BUCKET] [--sort COLUMN] [--desc]
 ```
 
 One table row per open PR authored by the current gh account
@@ -47,28 +47,76 @@ One table row per open PR authored by the current gh account
 Ties inside a bucket break on more commits behind, then most recent update,
 then ref name, so the output is stable between runs.
 
+### CI verdicts
+
+`statusCheckRollup` is not a flat "any red fails the PR" list; it is judged the
+way GitHub does:
+
+| `CI` | meaning |
+|------|---------|
+| `pass` | every judged check is green |
+| `fail` | a check failed, timed out, or could not start |
+| `blocked` (`blocked_by_owner`) | the only red is somebody else's action: `ACTION_REQUIRED` (a maintainer must approve a first-time contributor's CI), or a third-party authorization gate |
+| `run` | a check is queued, running, or has no conclusion yet |
+| `none` | the PR has no checks at all |
+| `?` | the rollup could not be decoded |
+
+- Checks are grouped by name (`context` for StatusContexts; an entry with
+  neither stays on its own). Only the newest run of each name counts, so a
+  re-run replaces the run it superseded; timestamps (`completedAt` /
+  `startedAt`) decide "newest", and without them the later entry in the rollup
+  wins.
+- `CANCELLED` and `STALE` runs never make a PR red.
+- An empty or null `conclusion`, or a `status` other than `COMPLETED`, is
+  `run`, not `fail`.
+- Precedence is `fail` → `blocked` → `run` → `pass`: a red check outranks
+  everything, and an owner gate outranks "still running" because waiting will
+  not clear it.
+- A failing Vercel check whose link is `vercel.com/git/authorize?team=…` is a
+  team invite, not a verdict on the build: `blocked`, not `fail`.
+- Entries with no `name`, no `conclusion` or no link are tolerated. They never
+  panic, never fabricate a verdict, and a nameless red still makes the PR red.
+
+### Who is it waiting on
+
+`WAITING` and `LAST` sit between `BEHIND` and `UPDATED`:
+
+- `WAITING` — who has to move next: `you` (a conflict, red CI, or review
+  changes on our own PR) · `maintainer` (a review, or an owner/third-party
+  gate) · `ci` (checks still running) · `nobody` (nothing pending) · `?` (the
+  lookup failed).
+- `LAST` — the newest comment or review on the PR (author and age), or `-`.
+
+`--filter` keeps one bucket (`all`, `conflict`, `ci-failing`,
+`changes-requested`, `behind`, `waiting`, `unverified`); `--sort
+repo|number|updated|behind [--desc]` orders the table by a column instead of
+the risk order. Unknown values (`behind ?`, no update time) always sink to the
+bottom and ties break on the ref, so both directions are deterministic. The
+summary line describes the rows that are left. `--filter` applies to `--json`
+too; `--sort` only affects the table.
+
 Columns: `REF` (`repo#number`) · `TITLE` (clipped, CJK-width aware) ·
 `CONFLICT` · `CI` (`pass` / `fail` / `run` / `none` / `?`) ·
 `REVIEW` (`approved` / `changes` / `required` / `none` / `?`) ·
-`BEHIND` (commits) · `UPDATED`. ANSI color is on only when stdout is a
-terminal; `--no-color` and `NO_COLOR` turn it off.
+`BEHIND` (commits) · `WAITING` (`you` / `maintainer` / `ci` / `nobody` / `?`) ·
+`LAST` (newest comment/review: author and age) · `UPDATED`. ANSI color is on
+only when stdout is a terminal; `--no-color` and `NO_COLOR` turn it off.
 
 One failing PR never hides the others: the row stays with `?` in the unknown
 columns, and every failure is listed again at the bottom.
 
-Real run (2026-12-12, titles clipped by the table itself):
+Real run (2026-12-17, titles clipped by the table itself):
 
 ```
 $ pr-sync status
-REF                  TITLE                                     CONFLICT  CI     REVIEW    BEHIND  UPDATED
-desktop-cc-gui#1620  fix(pi): 压缩记录重载后折成灰色幕布行（…  CONFLICT  pass   none      8       54m
-desktop-cc-gui#1624  fix(history): 工作区历史收录压缩的 Code…  CONFLICT  pass   none      8       55m
-openui#1912          test(cli): cover package-manager detect…  ok        fail   required  12      1d
-desktop-cc-gui#1612  fix(markdown): 文件预览把本地图片解析成…  ok        pass   none      43      54m
-desktop-cc-gui#1627  fix(terminal): REG_MULTI_SZ 环境变量里…   ok        pass   none      18      55m
-desktop-cc-gui#1628  fix(codex): /compact 走 App Server 原生…  ok        pass   none      8       55m
+REF                  TITLE                                     CONFLICT  CI       REVIEW    BEHIND  WAITING     LAST              UPDATED
+cc-switch#10565      fix(windows): update globally installed…  ok        pass     required  98      maintainer  haveqqq 1d        1d
+desktop-cc-gui#1651  fix(commands): / 面板补上 CLI 内置与插…   ok        pass     none      23      nobody      -                 1h
+cc-switch#10628      fix(usage): include hidden reasoning ti…  ok        pass     required  12      maintainer  haveqqq 21h       21h
+openui#1912          test(cli): cover package-manager detect…  ok        blocked  required  0       maintainer  haveqqq 2h        2h
+SQLiteAnything#2     feat(es): 补齐 fuzzy / match_bool_prefi…  ok        none     none      0       nobody      -                 1d
 
-6 open PRs: 2 conflict · 1 CI failing · 0 changes requested · 3 behind · 0 waiting
+16 open PRs: 0 conflict · 1 CI failing · 0 changes requested · 4 behind · 11 waiting · 1 CI blocked on someone else
 ```
 
 `--json` gives the same data with no formatting:
@@ -86,7 +134,12 @@ desktop-cc-gui#1628  fix(codex): /compact 走 App Server 原生…  ok        pa
       "ci": "green",
       "review": "none",
       "behind": 8,
-      "updated_at": "2026-12-12T15:14:08Z"
+      "updated_at": "2026-12-12T15:14:08Z",
+      "risk": "conflict",
+      "waiting_on": "author",
+      "last_actor": "zhukunpenglinyutong",
+      "last_event": "review",
+      "last_activity_at": "2026-12-12T15:02:00Z"
     }
   ],
   "errors": []
@@ -98,7 +151,18 @@ desktop-cc-gui#1628  fix(codex): /compact 走 App Server 原生…  ok        pa
 Rows also carry `head_branch` and `checks` (the individual
 `statusCheckRollup` entries: `name` for CheckRuns, `context` for
 StatusContexts, plus their state and URL), which `pr-sync ui` uses for branch
-names and expandable CI details.
+names and expandable CI details, and:
+
+| field | meaning |
+|-------|---------|
+| `risk` | the bucket the row sorts into (`conflict`, `ci-failing`, `changes-requested`, `behind`, `waiting`, `unverified`) |
+| `waiting_on` | `author` / `maintainer` / `ci` / `nobody` / `unknown` |
+| `last_actor`, `last_event`, `last_activity_at` | newest comment (`comment`) or review (`review`) on the PR, omitted when there is none |
+| `failed_checks` | `[{"name": …, "url": …}]` — the red checks after the rules above, which the panel lists inline |
+
+The activity fields come from one batched GraphQL request (`gh api graphql`)
+per 20 PRs, not one request per PR; when that request fails the fields stay
+empty and nothing else changes — it is enrichment, not part of the verdict.
 
 ## ui
 
@@ -119,9 +183,17 @@ pr-sync ui: http://127.0.0.1:8787 (limit 50, interval 30s) - Ctrl+C to stop
   / waiting (plus unverified when a lookup failed), then one card per PR in
   the same risk order as `status` (conflict → CI failing → changes requested →
   behind → waiting → unverified). Each card links to the PR, shows the head
-  branch, conflict/CI/review/behind badges and the update time; CI checks
-  expand to the per-check list. A PR whose lookup failed stays visible as
-  `unverified` with its error text.
+  branch, conflict/CI/review/behind/**waiting** badges, the last comment or
+  review and the update time; CI checks expand to the per-check list, and the
+  red ones are listed inline (up to three names plus "+N", each linking to its
+  own `detailsUrl`). A PR whose lookup failed stays visible as `unverified`
+  with its error text.
+- The chips are filter buttons: click one to show only that bucket, click it
+  again to clear (`Open` always shows everything). Above the list a sort bar
+  (repo / PR / updated / behind) cycles ascending → descending → the default
+  risk order, with the active column and direction marked (`aria-sort` +
+  arrow). Both interactions act on the response already in the page, so a
+  click costs no request and the poll interval is untouched.
 - `GET /api/status` — JSON with the same `prs` / `errors` shape as
   `status --json`, plus `generated_at`, `summary` and `interval_seconds`. The
   server caches the latest collection, so repeated requests inside
@@ -242,9 +314,10 @@ local path with `url.*.insteadOf`, so a mistaken push cannot leave the machine.
   what makes one bad row survive the rest.
 - On legacy Windows consoles that do not enable VT processing, use
   `--no-color`. Windows Terminal, git-bash and mintty are fine.
-- No caching in `status`: every run costs `1 + 2N` gh calls. `ui` caches the
-  last collection for `--interval`, so the page and repeated API calls stay
-  free until then.
+- No caching in `status`: every run costs `1 + 2N + ceil(N/20)` gh calls (the
+  search, 2 per PR for the PR and its compare, and one batched GraphQL request
+  per 20 PRs for the last comment/review). `ui` caches the last collection for
+  `--interval`, so the page and repeated API calls stay free until then.
 - The `ui` API exposes the same per-PR data as `status` (plus `head_branch`
   and `checks`); CI details come from the same `statusCheckRollup`, so a PR
   whose lookup failed has no checks to expand.
@@ -270,7 +343,14 @@ Integration (temporary repos and bare remotes only):
 | `TestRebaseDryRun` | commands printed, local and remote refs unchanged |
 | `TestRebaseRefusesDetachedHEAD` / `RefusesForeignPR` / `RefusesWrongRepository` / `RefusesNonInteractiveWithoutYes` / `AcceptsForkCloneOrigin` | every guard |
 | `TestSyncFork*` | dry run is a no-op, apply fast-forwards and pushes, non-fork and diverged branch refused |
-| `TestCollect*` | risk order, per-PR failure isolation, `--json` shape, `--limit` pass-through, `head_branch` / `checks` |
+| `TestCollect*` | risk order, per-PR failure isolation, `--json` shape, `--limit` pass-through, `head_branch` / `checks`, one batched activity request, `waiting_on` / `failed_checks` |
+| `TestCIFromChecksNewestRunPerNameWins` | a superseded `CANCELLED` run does not count, a re-run replaces its predecessor, `STALE` ignored |
+| `TestCIFromChecksInFlightIsNotAFailure` / `TestCIFromChecksBlockedByOwner` | null conclusions are `run`, red still wins; `ACTION_REQUIRED` and Vercel team-invite links are `blocked`, real Vercel build failures stay red |
+| `TestCIFromChecksDirtyEntries` | no name / no conclusion / no link: no panic, no invented verdict |
+| `TestFailedChecksExtraction` / `TestWaitingOf` | the inline red list skips pending and owner-gated checks; who is waiting per row |
+| `TestFilterRows` / `TestSortRowsBy` / `TestSortRowsByIsDeterministic` | buckets, default order, asc/desc, unknown values last, stable ties |
+| `TestAttachActivity*` / `TestActivityQueryAliasesAndGuards` | alias batching (25 rows → 2 requests), unusable refs skipped, failure stays silent |
+| `TestViewControlsAreWired` (`internal/ui`) | chips filter and header sort are wired in the page |
 | `TestSummarize*` | summary buckets add up to open, including rows with partial errors |
 | `TestUI*` (`internal/ui`) | offline embedded page, bilingual translation table (matching keys, no unused or hardcoded strings) and 中文 / EN toggle wiring, `/api/status` JSON + cache within interval, forced refresh, error/timeout paths, concurrent requests share one collection |
 | `TestParseUIFlags*` / `TestRunUIServes*` | CLI flag parsing and validation, live server with a fake gh, cached status, refresh, graceful shutdown |

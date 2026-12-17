@@ -43,6 +43,25 @@
     "ci.green": "CI pass",
     "ci.none": "no CI",
     "ci.unknown": "CI ?",
+    "ci.blocked": "CI blocked",
+    "waiting.you": "needs our action",
+    "waiting.maintainer": "waiting on maintainer",
+    "waiting.ci": "waiting on CI",
+    "waiting.nobody": "nobody waiting",
+    "waiting.unknown": "waiting ?",
+    "lastActivity": "Last {kind} by {actor}, {time}",
+    "eventComment": "comment",
+    "eventReview": "review",
+    "failedChecks": "Failed checks:",
+    "moreChecks": "{n} more",
+    "sortGroupAria": "Sort rows",
+    "sortRepo": "Repo",
+    "sortPr": "PR",
+    "sortUpdated": "Updated",
+    "sortBehind": "Behind",
+    "sortAsc": "sorted ascending",
+    "sortDesc": "sorted descending",
+    "emptyFilter": "No PR in this bucket.",
     "review.changes": "changes requested",
     "review.approved": "approved",
     "review.required": "review required",
@@ -92,6 +111,25 @@
     "ci.green": "CI 通过",
     "ci.none": "未配置 CI",
     "ci.unknown": "CI 未知",
+    "ci.blocked": "CI 待授权",
+    "waiting.you": "等你处理",
+    "waiting.maintainer": "等维护者",
+    "waiting.ci": "等 CI",
+    "waiting.nobody": "无人在等",
+    "waiting.unknown": "等待未知",
+    "lastActivity": "最后{kind}：{actor}，{time}",
+    "eventComment": "评论",
+    "eventReview": "评审",
+    "failedChecks": "失败检查：",
+    "moreChecks": "还有 {n} 个",
+    "sortGroupAria": "排序方式",
+    "sortRepo": "仓库",
+    "sortPr": "PR 号",
+    "sortUpdated": "最后更新",
+    "sortBehind": "落后",
+    "sortAsc": "升序排列",
+    "sortDesc": "降序排列",
+    "emptyFilter": "该分类下没有 PR。",
     "review.changes": "已请求修改",
     "review.approved": "已批准",
     "review.required": "需要评审",
@@ -189,6 +227,27 @@ button:disabled { opacity: 0.6; cursor: progress; }
 .chip[data-tone="warn"] .n { color: var(--warn-fg); }
 .chip[data-tone="ok"] .n { color: var(--ok-fg); }
 .chip.zero .n { color: var(--muted); }
+button.chip { font: inherit; text-align: left; color: inherit; cursor: pointer; }
+button.chip:hover { border-color: var(--border-strong); }
+button.chip[aria-pressed="true"] {
+  border-color: var(--accent); outline: 2px solid var(--accent); outline-offset: 1px;
+}
+.sortbar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 16px 0 0; }
+.sortbtn { padding: 3px 9px; font-size: 12px; font-weight: 550; }
+.sortbtn[data-active="true"] { border-color: var(--accent); color: var(--accent); }
+.act { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+.failed {
+  margin-top: 8px; display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 6px;
+  font-size: 12.5px; color: var(--muted);
+}
+.failed-label { font-weight: 600; }
+.failed-name {
+  color: var(--bad-fg); text-decoration: none; font-weight: 600;
+  font-family: ui-monospace, SFMono-Regular, "Cascadia Mono", Consolas, "Liberation Mono", Menlo, monospace;
+  overflow-wrap: anywhere;
+}
+a.failed-name:hover { text-decoration: underline; }
+.failed-more { color: var(--muted); }
 .banner {
   margin-top: 12px; padding: 10px 12px; border-radius: 9px;
   border: 1px solid var(--bad-bd); background: var(--bad-bg); color: var(--bad-fg);
@@ -287,6 +346,12 @@ a.check-name:hover { text-decoration: underline; color: var(--accent); }
 </header>
 <main>
   <div id="empty" class="empty" hidden data-i18n="empty"></div>
+  <div id="sortbar" class="sortbar" role="group" data-i18n-aria="sortGroupAria">
+    <button type="button" class="sortbtn" data-sort="repo" data-i18n="sortRepo"></button>
+    <button type="button" class="sortbtn" data-sort="number" data-i18n="sortPr"></button>
+    <button type="button" class="sortbtn" data-sort="updated" data-i18n="sortUpdated"></button>
+    <button type="button" class="sortbtn" data-sort="behind" data-i18n="sortBehind"></button>
+  </div>
   <ul id="list" class="list" data-i18n-aria="listAria"></ul>
 </main>
 <noscript><p class="noscript" data-i18n="noscript">pr-sync ui needs JavaScript to load status from /api/status.</p></noscript>
@@ -326,6 +391,25 @@ a.check-name:hover { text-decoration: underline; color: var(--accent); }
     { key: 'waiting', label: 'chip.waiting', tone: 'neutral' },
     { key: 'unverified', label: 'chip.unverified', tone: 'bad', optional: true }
   ];
+
+  var WAITING = [
+    { key: 'author', label: 'waiting.you', tone: 'warn' },
+    { key: 'maintainer', label: 'waiting.maintainer', tone: 'neutral' },
+    { key: 'ci', label: 'waiting.ci', tone: 'neutral' },
+    { key: 'nobody', label: 'waiting.nobody', tone: 'neutral' }
+  ];
+
+  // One sort column per table-like header button; the labels come from the
+  // i18n table so the header reads like the table it mirrors.
+  var SORT_COLUMNS = {
+    repo: 'sortRepo',
+    number: 'sortPr',
+    updated: 'sortUpdated',
+    behind: 'sortBehind'
+  };
+
+  var filterKey = null;            // active chip filter, null = every row
+  var sortState = { col: null, dir: 1 }; // dir 1 = ascending, -1 = descending
 
   // t looks a key up in the current language, falling back to English and then
   // to the key itself, and fills {name} placeholders from params.
@@ -411,6 +495,7 @@ a.check-name:hover { text-decoration: underline; color: var(--accent); }
 
   function ciBadge(v) {
     if (v === 'failing') return badge('bad', t('ci.failing'));
+    if (v === 'blocked_by_owner') return badge('neutral', t('ci.blocked'));
     if (v === 'pending') return badge('warn', t('ci.pending'));
     if (v === 'green') return badge('ok', t('ci.green'));
     if (v === 'none') return badge('neutral', t('ci.none'));
@@ -423,6 +508,51 @@ a.check-name:hover { text-decoration: underline; color: var(--accent); }
     if (v === 'required') return badge('warn', t('review.required'));
     if (v === 'none') return badge('neutral', t('review.none'));
     return badge('neutral', t('review.unknown'));
+  }
+
+  function waitingBadge(v) {
+    for (var i = 0; i < WAITING.length; i++) {
+      if (WAITING[i].key === v) return badge(WAITING[i].tone, t(WAITING[i].label));
+    }
+    return badge('neutral', t('waiting.unknown'));
+  }
+
+  function activityLine(r) {
+    if (!r.last_actor || !r.last_activity_at) return null;
+    var when = new Date(r.last_activity_at);
+    if (isNaN(when.getTime())) return null;
+    var kind = r.last_event === 'review' ? t('eventReview') : t('eventComment');
+    var node = el('span', 'act', t('lastActivity', { actor: r.last_actor, kind: kind, time: relTime(when, Date.now()) }));
+    node.title = absTime(when);
+    return node;
+  }
+
+  // renderFailed lists the red checks the server computed (newest run per
+  // name, pending and owner-gated entries already removed): three names plus a
+  // "+N" remainder, each name linking to its own detailsUrl.
+  function renderFailed(r) {
+    var list = Array.isArray(r.failed_checks) ? r.failed_checks : [];
+    if (list.length === 0) return null;
+    var box = el('div', 'failed');
+    box.appendChild(el('span', 'failed-label', t('failedChecks')));
+    var shown = list.slice(0, 3);
+    shown.forEach(function (c) {
+      var href = safeUrl(c.url);
+      var node;
+      if (href) {
+        node = el('a', 'failed-name', c.name || 'check');
+        node.href = href;
+        node.target = '_blank';
+        node.rel = 'noopener noreferrer';
+      } else {
+        node = el('span', 'failed-name', c.name || 'check');
+      }
+      box.appendChild(node);
+    });
+    if (list.length > shown.length) {
+      box.appendChild(el('span', 'failed-more', t('moreChecks', { n: list.length - shown.length })));
+    }
+    return box;
   }
 
   function behindBadge(v) {
@@ -440,11 +570,103 @@ a.check-name:hover { text-decoration: underline; color: var(--accent); }
     return 'waiting';
   }
 
+  // bucketOf prefers the server's own risk name, which is the same bucket the
+  // status table sorts by; riskOf only fills in for a row built by a test.
+  function bucketOf(r) { return r.risk || riskOf(r); }
+
+  function rowRef(r) { return String(r.ref || ((r.repo || '?') + '#' + r.number)); }
+
+  function sortValue(r, col) {
+    if (col === 'repo') return r.repo || null;
+    if (col === 'number') return typeof r.number === 'number' ? r.number : null;
+    if (col === 'updated') {
+      var ms = r.updated_at ? Date.parse(r.updated_at) : NaN;
+      return isNaN(ms) ? null : ms;
+    }
+    if (col === 'behind') return typeof r.behind === 'number' && r.behind >= 0 ? r.behind : null;
+    return null;
+  }
+
+  // sortRows sorts by one column, keeping unknown values at the bottom in both
+  // directions and using the ref as the final tie-break.
+  function sortRows(rows, col, dir) {
+    rows.sort(function (a, b) {
+      var av = sortValue(a, col), bv = sortValue(b, col);
+      if (av === null && bv !== null) return 1;
+      if (bv === null && av !== null) return -1;
+      if (av !== null && bv !== null) {
+        if (av < bv) return -dir;
+        if (av > bv) return dir;
+      }
+      if (rowRef(a) < rowRef(b)) return -1;
+      if (rowRef(a) > rowRef(b)) return 1;
+      return 0;
+    });
+  }
+
+  // toggleSort cycles a column ascending, descending, then back to the default
+  // risk order the server returned.
+  function toggleSort(col) {
+    if (sortState.col !== col) {
+      sortState.col = col;
+      sortState.dir = 1;
+    } else if (sortState.dir === 1) {
+      sortState.dir = -1;
+    } else {
+      sortState.col = null;
+      sortState.dir = 1;
+    }
+    render();
+  }
+
+  function renderSortBar() {
+    var nodes = document.querySelectorAll('[data-sort]');
+    for (var i = 0; i < nodes.length; i++) {
+      var col = nodes[i].getAttribute('data-sort');
+      var active = sortState.col === col;
+      nodes[i].setAttribute('data-active', String(active));
+      nodes[i].setAttribute('aria-pressed', String(active));
+      var label = t(SORT_COLUMNS[col]);
+      if (active) {
+        nodes[i].textContent = label + (sortState.dir === 1 ? ' \u2191' : ' \u2193');
+        nodes[i].title = t(sortState.dir === 1 ? 'sortAsc' : 'sortDesc');
+        nodes[i].setAttribute('aria-sort', sortState.dir === 1 ? 'ascending' : 'descending');
+      } else {
+        nodes[i].textContent = label;
+        nodes[i].title = '';
+        nodes[i].removeAttribute('aria-sort');
+      }
+    }
+  }
+
+  function visibleRows() {
+    var rows = (lastData && Array.isArray(lastData.prs)) ? lastData.prs.slice() : [];
+    if (filterKey) {
+      rows = rows.filter(function (r) { return bucketOf(r) === filterKey; });
+    }
+    if (sortState.col) sortRows(rows, sortState.col, sortState.dir);
+    return rows;
+  }
+
+  // render redraws everything that depends on the filter/sort state, so a chip
+  // or header click is purely local: no request, no cache hit.
+  function render() {
+    var data = lastData || {};
+    renderChips(data.summary || {});
+    renderSortBar();
+    listEl.replaceChildren();
+    var rows = visibleRows();
+    rows.forEach(function (r) { listEl.appendChild(renderRow(r)); });
+    emptyEl.hidden = !(hasLoaded && rows.length === 0 && !data.error);
+    emptyEl.textContent = filterKey ? t('emptyFilter') : t('empty');
+  }
+
   function verdictTone(v) {
     switch (String(v || '').toUpperCase()) {
       case 'SUCCESS': case 'NEUTRAL': case 'SKIPPED': return 'ok';
-      case 'FAILURE': case 'TIMED_OUT': case 'CANCELLED': case 'ACTION_REQUIRED':
-      case 'STARTUP_FAILURE': case 'ERROR': return 'bad';
+      case 'CANCELLED': case 'STALE': return 'neutral';
+      case 'ACTION_REQUIRED': return 'warn';
+      case 'FAILURE': case 'TIMED_OUT': case 'STARTUP_FAILURE': case 'ERROR': return 'bad';
       case 'PENDING': case 'IN_PROGRESS': case 'QUEUED': case 'WAITING': case 'REQUESTED': return 'warn';
       default: return 'neutral';
     }
@@ -516,12 +738,29 @@ a.check-name:hover { text-decoration: underline; color: var(--accent); }
     badges.appendChild(ciBadge(r.ci));
     badges.appendChild(reviewBadge(r.review));
     badges.appendChild(behindBadge(r.behind));
+    badges.appendChild(waitingBadge(r.waiting_on));
     sub.appendChild(badges);
+    var act = activityLine(r);
+    if (act) sub.appendChild(act);
     li.appendChild(sub);
 
     if (r.error) li.appendChild(el('div', 'err', r.error));
+    var failed = renderFailed(r);
+    if (failed) li.appendChild(failed);
     if (Array.isArray(r.checks) && r.checks.length > 0) li.appendChild(renderChecks(r.checks));
     return li;
+  }
+
+  // chipFilter maps a summary chip to the risk bucket it selects; "open" is
+  // every row.
+  function chipFilter(key) {
+    return key === 'open' ? null : key.replace(/_/g, '-');
+  }
+
+  function toggleFilter(key) {
+    if (key === null || filterKey === key) filterKey = null;
+    else filterKey = key;
+    render();
   }
 
   function renderChips(summary) {
@@ -529,10 +768,16 @@ a.check-name:hover { text-decoration: underline; color: var(--accent); }
     CHIPS.forEach(function (c) {
       var n = Number((summary && summary[c.key]) || 0);
       if (c.optional && n === 0) return;
-      var chip = el('div', 'chip' + (n === 0 ? ' zero' : ''));
+      var key = chipFilter(c.key);
+      var chip = document.createElement('button');
+      chip.type = 'button';
+      chip.className = 'chip' + (n === 0 ? ' zero' : '');
       chip.setAttribute('data-tone', n === 0 ? 'neutral' : c.tone);
+      chip.setAttribute('data-filter', key === null ? 'all' : key);
+      chip.setAttribute('aria-pressed', String(key === filterKey));
       chip.appendChild(el('span', 'n', String(n)));
       chip.appendChild(el('span', 'l', t(c.label)));
+      chip.addEventListener('click', function () { toggleFilter(key); });
       chipsEl.appendChild(chip);
     });
   }
@@ -564,16 +809,12 @@ a.check-name:hover { text-decoration: underline; color: var(--accent); }
         updatedEl.textContent = t('updated', { time: relTime(when, Date.now()) });
       }
     }
-    var rows = Array.isArray(data.prs) ? data.prs : [];
-    renderChips(data.summary || {});
-    listEl.replaceChildren();
-    rows.forEach(function (r) { listEl.appendChild(renderRow(r)); });
+    render();
     if (data.error) {
       showBanner('collectFailed', { err: data.error });
     } else {
       hideBanner();
     }
-    emptyEl.hidden = !(rows.length === 0 && !data.error);
   }
 
   function tick() {
@@ -635,6 +876,13 @@ a.check-name:hover { text-decoration: underline; color: var(--accent); }
   for (var b = 0; b < langBtns.length; b++) {
     langBtns[b].addEventListener('click', function () {
       applyLang(this.getAttribute('data-lang'));
+    });
+  }
+
+  var sortBtns = document.querySelectorAll('[data-sort]');
+  for (var s = 0; s < sortBtns.length; s++) {
+    sortBtns[s].addEventListener('click', function () {
+      toggleSort(this.getAttribute('data-sort'));
     });
   }
 

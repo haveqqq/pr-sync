@@ -214,3 +214,119 @@ func TestCollectEmpty(t *testing.T) {
 		t.Fatalf("collection = %+v", coll)
 	}
 }
+
+// TestCollectActivityWaitingAndFailedChecks covers the enrichment: the newest
+// run per check name wins, the panel's failed-check list and the waiting-on
+// field are filled, and the activity query is one batched request.
+func TestCollectActivityWaitingAndFailedChecks(t *testing.T) {
+	gh := newFakeGH()
+	gh.json["search prs"] = searchJSON([3]string{"1", "newest run wins", "2026-12-17T02:53:25Z"})
+	gh.handlers["pr view"] = func([]string) ([]byte, error) {
+		return []byte(`{"number":1,"title":"newest run wins","url":"https://example/1","updatedAt":"2026-12-17T02:53:25Z",
+			"baseRefName":"main","headRefName":"feat-1","mergeable":"MERGEABLE","mergeStateStatus":"CLEAN",
+			"reviewDecision":"REVIEW_REQUIRED","statusCheckRollup":[
+				{"__typename":"CheckRun","name":"frontend-invariants","status":"COMPLETED","conclusion":"CANCELLED","completedAt":"2026-12-17T02:52:43Z"},
+				{"__typename":"CheckRun","name":"frontend-invariants","status":"COMPLETED","conclusion":"SUCCESS","completedAt":"2026-12-17T02:53:25Z"},
+				{"__typename":"CheckRun","status":"COMPLETED","conclusion":"FAILURE"},
+				{"__typename":"CheckRun","name":"deploy","status":"COMPLETED","conclusion":"ACTION_REQUIRED"}
+			],
+			"author":{"login":"me"},"headRepositoryOwner":{"login":"acme"}}`), nil
+	}
+	gh.handlers["repos/acme/widget/compare/main...feat-1"] = func([]string) ([]byte, error) {
+		return []byte(`{"ahead_by":2,"behind_by":0}`), nil
+	}
+	gh.handlers["graphql"] = func(args []string) ([]byte, error) {
+		if !strings.Contains(args[len(args)-1], "pullRequest(number:1)") {
+			t.Errorf("activity query = %v", args)
+		}
+		return []byte(`{"data":{"p0":{"pullRequest":{
+			"comments":{"nodes":[{"author":{"login":"alice"},"createdAt":"2026-12-17T01:00:00Z"}]},
+			"reviews":{"nodes":[]}}}}}`), nil
+	}
+
+	coll, err := core.Collect(context.Background(), gh, core.CollectOptions{Limit: 1, Now: time.Now()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(coll.Errors) != 0 {
+		t.Fatalf("errors = %+v, want none (activity is enrichment)", coll.Errors)
+	}
+	r := coll.Rows[0]
+	// The superseded cancelled run must not make it red; the nameless failure does.
+	if r.CI != core.CIFailing {
+		t.Fatalf("CI = %q, want failing (nameless FAILURE)", r.CI)
+	}
+	// Only named red checks are listed; the nameless one cannot be named.
+	if len(r.FailedChecks) != 0 {
+		t.Fatalf("FailedChecks = %+v, want none listed", r.FailedChecks)
+	}
+	if r.Review != core.ReviewRequired || r.WaitingOn != core.WaitAuthor {
+		t.Fatalf("review=%q waiting=%q", r.Review, r.WaitingOn)
+	}
+	if r.Risk != core.RiskCIFailing.String() {
+		t.Fatalf("Risk = %q", r.Risk)
+	}
+	if r.LastActor != "alice" || r.LastEvent != "comment" || r.LastActivity == nil {
+		t.Fatalf("activity = %+v", r)
+	}
+
+	b, err := json.Marshal(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded struct {
+		CI             string `json:"ci"`
+		Risk           string `json:"risk"`
+		WaitingOn      string `json:"waiting_on"`
+		LastActor      string `json:"last_actor"`
+		LastEvent      string `json:"last_event"`
+		LastActivityAt string `json:"last_activity_at"`
+		FailedChecks   []struct {
+			Name string `json:"name"`
+			URL  string `json:"url"`
+		} `json:"failed_checks"`
+	}
+	if err := json.Unmarshal(b, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if decoded.WaitingOn != "author" || decoded.Risk != "ci-failing" || decoded.LastActor != "alice" {
+		t.Fatalf("json = %s", b)
+	}
+	if decoded.LastActivityAt == "" {
+		t.Fatalf("last_activity_at missing: %s", b)
+	}
+}
+
+func TestCollectListsNamedFailedChecks(t *testing.T) {
+	gh := newFakeGH()
+	gh.json["search prs"] = searchJSON([3]string{"1", "three red", "2026-12-17T02:53:25Z"})
+	gh.handlers["pr view"] = func([]string) ([]byte, error) {
+		return []byte(`{"number":1,"title":"three red","url":"https://example/1","updatedAt":"2026-12-17T02:53:25Z",
+			"baseRefName":"main","headRefName":"feat-1","mergeable":"MERGEABLE","mergeStateStatus":"CLEAN",
+			"reviewDecision":"","statusCheckRollup":[
+				{"__typename":"CheckRun","name":"build","status":"COMPLETED","conclusion":"FAILURE","detailsUrl":"https://ci/build"},
+				{"__typename":"CheckRun","name":"test (1/4)","status":"IN_PROGRESS"},
+				{"__typename":"StatusContext","context":"Vercel","state":"FAILURE","targetUrl":"https://vercel.com/git/authorize?team=x"},
+				{"__typename":"CheckRun","name":"deploy","status":"COMPLETED","conclusion":"ACTION_REQUIRED"}
+			],
+			"author":{"login":"me"},"headRepositoryOwner":{"login":"acme"}}`), nil
+	}
+	gh.handlers["repos/acme/widget/compare/main...feat-1"] = func([]string) ([]byte, error) {
+		return []byte(`{"ahead_by":2,"behind_by":3}`), nil
+	}
+
+	coll, err := core.Collect(context.Background(), gh, core.CollectOptions{Limit: 1, Now: time.Now()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := coll.Rows[0]
+	if r.CI != core.CIFailing {
+		t.Fatalf("CI = %q", r.CI)
+	}
+	if len(r.FailedChecks) != 1 || r.FailedChecks[0].Name != "build" || r.FailedChecks[0].URL != "https://ci/build" {
+		t.Fatalf("FailedChecks = %+v, want build with its link", r.FailedChecks)
+	}
+	if r.WaitingOn != core.WaitAuthor {
+		t.Fatalf("waiting = %q", r.WaitingOn)
+	}
+}

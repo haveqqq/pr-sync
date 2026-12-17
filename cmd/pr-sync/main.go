@@ -78,6 +78,9 @@ func runStatus(ctx context.Context, args []string, stdout, stderr io.Writer) int
 	asJSON := fs.Bool("json", false, "emit structured JSON")
 	limit := fs.Int("limit", 50, "maximum number of open PRs to inspect")
 	noColor := fs.Bool("no-color", false, "disable ANSI colors")
+	filter := fs.String("filter", "all", "only show one risk bucket: all, conflict, ci-failing, changes-requested, behind, waiting, unverified")
+	sortCol := fs.String("sort", "", "sort column: repo, number, updated, behind (default: risk order)")
+	desc := fs.Bool("desc", false, "reverse the --sort column")
 	pos, err := parsePermuted(fs, args)
 	if err != nil {
 		return exitUsage
@@ -86,11 +89,25 @@ func runStatus(ctx context.Context, args []string, stdout, stderr io.Writer) int
 		fmt.Fprintf(stderr, "status takes no positional arguments, got %q\n", pos[0])
 		return exitUsage
 	}
+	key, err := core.ParseFilterKey(*filter)
+	if err != nil {
+		fmt.Fprintf(stderr, "error: %v\n", err)
+		return exitUsage
+	}
+	col, err := core.ParseSortColumn(*sortCol)
+	if err != nil {
+		fmt.Fprintf(stderr, "error: %v\n", err)
+		return exitUsage
+	}
 
 	coll, err := core.Collect(ctx, ghRunner, core.CollectOptions{Limit: *limit, Now: time.Now()})
 	if err != nil {
 		fmt.Fprintf(stderr, "error: %v\n", err)
 		return exitFailed
+	}
+	coll.Rows = core.FilterRows(coll.Rows, key)
+	if !*asJSON {
+		core.SortRowsBy(coll.Rows, col, *desc)
 	}
 	if *asJSON {
 		enc := json.NewEncoder(stdout)
@@ -121,14 +138,17 @@ func renderTable(w io.Writer, coll core.Collection, color bool) {
 	const (
 		titleW  = 40
 		confW   = 8
-		ciW     = 5
+		ciW     = 7
 		revW    = 8
 		behindW = 6
+		waitW   = 10
+		lastW   = 16
 	)
 
-	fmt.Fprintf(w, "%s  %s  %s  %s  %s  %s  %s\n",
+	fmt.Fprintf(w, "%s  %s  %s  %s  %s  %s  %s  %s  %s\n",
 		pad("REF", refW), pad("TITLE", titleW), pad("CONFLICT", confW),
-		pad("CI", ciW), pad("REVIEW", revW), pad("BEHIND", behindW), "UPDATED")
+		pad("CI", ciW), pad("REVIEW", revW), pad("BEHIND", behindW),
+		pad("WAITING", waitW), pad("LAST", lastW), "UPDATED")
 
 	for _, r := range coll.Rows {
 		title := truncate(r.Title, titleW)
@@ -139,13 +159,15 @@ func renderTable(w io.Writer, coll core.Collection, color bool) {
 		if r.Behind >= 0 {
 			behind = fmt.Sprint(r.Behind)
 		}
-		fmt.Fprintf(w, "%s  %s  %s  %s  %s  %s  %s\n",
+		fmt.Fprintf(w, "%s  %s  %s  %s  %s  %s  %s  %s  %s\n",
 			pad(r.Ref.Short(), refW),
 			pad(title, titleW),
 			ui.padConf(pad(r.Conflict.Label(), confW), r.Conflict),
 			ui.padCI(pad(r.CI.Label(), ciW), r.CI),
 			ui.padReview(pad(r.Review.Label(), revW), r.Review),
 			ui.padBehind(pad(behind, behindW), r.Behind),
+			ui.padWaiting(pad(r.WaitingOn.Label(), waitW), r.WaitingOn),
+			pad(lastActivity(r, now), lastW),
 			core.HumanAgo(now, r.Updated))
 	}
 
@@ -164,8 +186,22 @@ func summary(coll core.Collection) string {
 	if s.Open == 1 {
 		label = "PR"
 	}
-	return fmt.Sprintf("%d open %s: %d conflict · %d CI failing · %d changes requested · %d behind · %d waiting",
+	line := fmt.Sprintf("%d open %s: %d conflict · %d CI failing · %d changes requested · %d behind · %d waiting",
 		s.Open, label, s.Conflict, s.CIFailing, s.Changes, s.Behind, s.Waiting)
+	if s.CIBlocked > 0 {
+		line += fmt.Sprintf(" · %d CI blocked on someone else", s.CIBlocked)
+	}
+	return line
+}
+
+// lastActivity renders the newest comment/review author and how long ago it
+// was, or "-" when gh has not reported any activity. The login is clipped so
+// the age stays visible.
+func lastActivity(r core.Row, now time.Time) string {
+	if r.LastActivity == nil || r.LastActor == "" {
+		return "-"
+	}
+	return truncate(r.LastActor, 11) + " " + core.HumanAgo(now, *r.LastActivity)
 }
 
 // ---------- ui ----------
@@ -474,6 +510,16 @@ func (p painter) padReview(s string, r core.ReviewState) string {
 		return p.green(s)
 	case core.ReviewRequired:
 		return p.yellow(s)
+	}
+	return p.dim(s)
+}
+
+func (p painter) padWaiting(s string, w core.WaitingOn) string {
+	switch w {
+	case core.WaitAuthor:
+		return p.yellow(s)
+	case core.WaitMaintainer:
+		return p.dim(s)
 	}
 	return p.dim(s)
 }
