@@ -73,7 +73,25 @@
     "checksSummary": "CI checks ({n})",
     "collectFailed": "gh collection failed: {err}",
     "unreachable": "Cannot reach pr-sync: {err}",
-    "invalidResponse": "invalid response (HTTP {status})"
+    "invalidResponse": "invalid response (HTTP {status})",
+    "tabGroupAria": "Panel view",
+    "tabStatus": "Pull requests",
+    "tabDiscover": "Discover issues",
+    "discoverSummary": "{a} actionable · {s} skipped · {u} unverified · {r} repos",
+    "discoverLabels": "labels: {v}",
+    "discoverRepoErrors": "{n} repositories could not be scanned",
+    "discoverEmpty": "No actionable issue.",
+    "discoverListAria": "Actionable issues",
+    "discoverReposHeading": "Repositories",
+    "discoverDisabled": "The discover view is not enabled: run pr-sync ui --repos FILE.",
+    "repoOk": "ok",
+    "thStatus": "Status",
+    "thMerged": "Merged30",
+    "thScanned": "Scanned",
+    "thActionable": "Actionable",
+    "thSkipped": "Skipped",
+    "badgeMerged30": "Merged30 {n}",
+    "badgeComments": "{n} comments"
   },
   "zh": {
     "refresh": "刷新",
@@ -141,7 +159,25 @@
     "checksSummary": "CI 检查（{n}）",
     "collectFailed": "gh 采集失败：{err}",
     "unreachable": "无法连接 pr-sync：{err}",
-    "invalidResponse": "响应无效（HTTP {status}）"
+    "invalidResponse": "响应无效（HTTP {status}）",
+    "tabGroupAria": "面板视图",
+    "tabStatus": "拉取请求",
+    "tabDiscover": "发现 issue",
+    "discoverSummary": "{a} 可处理 · {s} 已跳过 · {u} 待核实 · {r} 个仓库",
+    "discoverLabels": "标签：{v}",
+    "discoverRepoErrors": "{n} 个仓库扫描失败",
+    "discoverEmpty": "没有可处理的 issue。",
+    "discoverListAria": "可处理的 issue",
+    "discoverReposHeading": "仓库",
+    "discoverDisabled": "discover 视图未启用：运行 pr-sync ui --repos FILE。",
+    "repoOk": "正常",
+    "thStatus": "状态",
+    "thMerged": "近30天合并",
+    "thScanned": "已扫描",
+    "thActionable": "可处理",
+    "thSkipped": "已跳过",
+    "badgeMerged30": "近30天合并 {n}",
+    "badgeComments": "{n} 条评论"
   }
 }
 </script>
@@ -314,6 +350,20 @@ a.check-name:hover { text-decoration: underline; color: var(--accent); }
 .check-verdict.ok { color: var(--ok-fg); }
 .check-verdict.bad { color: var(--bad-fg); }
 .check-verdict.warn { color: var(--warn-fg); }
+.tabs { display: flex; gap: 6px; margin: 0 0 12px; }
+.tabbtn { padding: 4px 12px; font-size: 12.5px; }
+.tabbtn[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
+.discover-meta { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 12px; margin: 4px 0 0; }
+.discover-summary { margin: 0; color: var(--muted); font-size: 12.5px; }
+.section-title { font-size: 14px; margin: 22px 0 8px; font-weight: 650; }
+.table-wrap { overflow-x: auto; border: 1px solid var(--border); border-radius: 10px; background: var(--panel); }
+.repo-table { border-collapse: collapse; width: 100%; font-size: 12.5px; }
+.repo-table th, .repo-table td { text-align: left; padding: 6px 9px; border-bottom: 1px solid var(--border); vertical-align: top; }
+.repo-table th { font-weight: 600; color: var(--muted); white-space: nowrap; }
+.repo-table td.num, .repo-table th.num { text-align: right; font-variant-numeric: tabular-nums; }
+.repo-table tbody tr:last-child td { border-bottom: none; }
+.failed-list { margin: 6px 0 0; padding-left: 18px; }
+.failed-list li { overflow-wrap: anywhere; }
 .empty {
   margin-top: 28px; padding: 36px 16px; text-align: center; color: var(--muted);
   background: var(--panel); border: 1px dashed var(--border-strong); border-radius: 12px;
@@ -341,18 +391,49 @@ a.check-name:hover { text-decoration: underline; color: var(--accent); }
       </div>
     </div>
   </div>
+  <div class="tabs" role="group" data-i18n-aria="tabGroupAria">
+    <button type="button" class="tabbtn" data-view="status" data-i18n="tabStatus" aria-pressed="true"></button>
+    <button type="button" class="tabbtn" data-view="discover" data-i18n="tabDiscover" aria-pressed="false"></button>
+  </div>
   <div id="chips" class="chips" data-i18n-aria="summaryAria"></div>
   <div id="banner" class="banner" role="alert" hidden></div>
 </header>
 <main>
-  <div id="empty" class="empty" hidden data-i18n="empty"></div>
-  <div id="sortbar" class="sortbar" role="group" data-i18n-aria="sortGroupAria">
-    <button type="button" class="sortbtn" data-sort="repo" data-i18n="sortRepo"></button>
-    <button type="button" class="sortbtn" data-sort="number" data-i18n="sortPr"></button>
-    <button type="button" class="sortbtn" data-sort="updated" data-i18n="sortUpdated"></button>
-    <button type="button" class="sortbtn" data-sort="behind" data-i18n="sortBehind"></button>
-  </div>
-  <ul id="list" class="list" data-i18n-aria="listAria"></ul>
+  <section id="statusView">
+    <div id="empty" class="empty" hidden data-i18n="empty"></div>
+    <div id="sortbar" class="sortbar" role="group" data-i18n-aria="sortGroupAria">
+      <button type="button" class="sortbtn" data-sort="repo" data-i18n="sortRepo"></button>
+      <button type="button" class="sortbtn" data-sort="number" data-i18n="sortPr"></button>
+      <button type="button" class="sortbtn" data-sort="updated" data-i18n="sortUpdated"></button>
+      <button type="button" class="sortbtn" data-sort="behind" data-i18n="sortBehind"></button>
+    </div>
+    <ul id="list" class="list" data-i18n-aria="listAria"></ul>
+  </section>
+  <section id="discoverView" hidden>
+    <div class="discover-meta">
+      <p id="discoverSummary" class="discover-summary"></p>
+      <span id="discoverUpdated" class="updated" aria-live="polite"></span>
+    </div>
+    <div id="discoverErrors" class="banner" role="alert" hidden></div>
+    <div id="discoverEmpty" class="empty" data-i18n="discoverEmpty" hidden></div>
+    <ul id="discoverList" class="list" data-i18n-aria="discoverListAria"></ul>
+    <h2 class="section-title" data-i18n="discoverReposHeading"></h2>
+    <div class="table-wrap">
+      <table class="repo-table">
+        <thead>
+          <tr>
+            <th data-i18n="sortRepo"></th>
+            <th data-i18n="thStatus"></th>
+            <th class="num" data-i18n="thMerged"></th>
+            <th class="num" data-i18n="thScanned"></th>
+            <th class="num" data-i18n="thActionable"></th>
+            <th class="num" data-i18n="thSkipped"></th>
+          </tr>
+        </thead>
+        <tbody id="discoverRepoRows"></tbody>
+      </table>
+    </div>
+  </section>
 </main>
 <noscript><p class="noscript" data-i18n="noscript">pr-sync ui needs JavaScript to load status from /api/status.</p></noscript>
 <script>
@@ -373,9 +454,25 @@ a.check-name:hover { text-decoration: underline; color: var(--accent); }
   var updatedEl = document.getElementById('updated');
   var refreshBtn = document.getElementById('refresh');
   var langBtns = document.querySelectorAll('[data-lang]');
+  var tabBtns = document.querySelectorAll('[data-view]');
+  var statusViewEl = document.getElementById('statusView');
+  var discoverViewEl = document.getElementById('discoverView');
+  var discoverSummaryEl = document.getElementById('discoverSummary');
+  var discoverUpdatedEl = document.getElementById('discoverUpdated');
+  var discoverErrorsEl = document.getElementById('discoverErrors');
+  var discoverEmptyEl = document.getElementById('discoverEmpty');
+  var discoverListEl = document.getElementById('discoverList');
+  var discoverRepoRowsEl = document.getElementById('discoverRepoRows');
 
+  // The panel has two views over one server: PR status and the issue scan.
+  // Both routes live here so the loader and the poll timer share one map.
+  var VIEW_ENDPOINTS = { status: '/api/status', discover: '/api/discover' };
+
+  var view = 'status';
   var currentLang = 'en';
   var lastData = null;
+  var lastDiscover = null;
+  var discoverLoaded = false;
   var lastBanner = null;
   var intervalMs = 30000;
   var pollTimer = null;
@@ -450,6 +547,7 @@ a.check-name:hover { text-decoration: underline; color: var(--accent); }
     // apply() would clear the banner, so keep the pending one across the swap.
     var pendingBanner = lastBanner;
     if (lastData) apply(lastData);
+    if (lastDiscover) renderDiscover();
     if (pendingBanner) showBanner(pendingBanner[0], pendingBanner[1]);
   }
 
@@ -648,6 +746,23 @@ a.check-name:hover { text-decoration: underline; color: var(--accent); }
     return rows;
   }
 
+  // setView swaps the sections and fetches the issue scan on first open, so a
+  // status-only visit never pays for a discover scan.
+  function setView(next) {
+    view = next === 'discover' ? 'discover' : 'status';
+    statusViewEl.hidden = view !== 'status';
+    discoverViewEl.hidden = view !== 'discover';
+    for (var i = 0; i < tabBtns.length; i++) {
+      tabBtns[i].setAttribute('aria-pressed', String(tabBtns[i].getAttribute('data-view') === view));
+    }
+    if (view === 'status') {
+      render();
+      return;
+    }
+    if (lastDiscover) renderDiscover();
+    if (!discoverLoaded && !busy) load('discover', false);
+  }
+
   // render redraws everything that depends on the filter/sort state, so a chip
   // or header click is purely local: no request, no cache hit.
   function render() {
@@ -782,6 +897,122 @@ a.check-name:hover { text-decoration: underline; color: var(--accent); }
     });
   }
 
+  // applyDiscover stores one scan and redraws it; the page never re-sorts the
+  // server's ranking, which is merged30 desc then updated_at desc.
+  function applyDiscover(data) {
+    lastDiscover = data || {};
+    discoverLoaded = true;
+    renderDiscover();
+    if (data && data.error) showBanner('collectFailed', { err: data.error });
+    else hideBanner();
+  }
+
+  function discoverCard(f) {
+    var li = el('li', 'pr');
+    var head = el('div', 'pr-head');
+    var href = safeUrl(f.url);
+    var refEl;
+    if (href) {
+      refEl = el('a', 'ref', '#' + f.number);
+      refEl.href = href;
+      refEl.target = '_blank';
+      refEl.rel = 'noopener noreferrer';
+    } else {
+      refEl = el('span', 'ref', '#' + f.number);
+    }
+    head.appendChild(refEl);
+    var capped = lastDiscover && Array.isArray(lastDiscover.repos)
+      ? lastDiscover.repos.some(function (r) { return r.repo === f.repo && r.merged30_capped; })
+      : false;
+    head.appendChild(badge('ok', t('badgeMerged30', { n: String(f.merged30 || 0) + (capped ? '+' : '') })));
+    head.appendChild(badge('neutral', t('badgeComments', {
+      n: String(f.comments || 0) + (f.comments_truncated ? '+' : '')
+    })));
+    if (f.updated_at) {
+      var when = new Date(f.updated_at);
+      if (!isNaN(when.getTime())) {
+        var timeEl = el('span', 'time', t('rowUpdated', { time: relTime(when, Date.now()) }));
+        timeEl.setAttribute('data-iso', f.updated_at);
+        timeEl.title = absTime(when);
+        head.appendChild(timeEl);
+      }
+    }
+    li.appendChild(head);
+    li.appendChild(el('div', 'pr-title', f.title || t('noTitle')));
+
+    var sub = el('div', 'pr-sub');
+    var chipWrap = el('div', 'badges');
+    chipWrap.appendChild(el('span', 'branch', f.repo));
+    (Array.isArray(f.labels) ? f.labels : []).forEach(function (name) {
+      chipWrap.appendChild(el('span', 'branch', name));
+    });
+    sub.appendChild(chipWrap);
+    if (f.reason) sub.appendChild(el('span', 'act', f.reason));
+    li.appendChild(sub);
+    return li;
+  }
+
+  function discoverRepoRow(r) {
+    var tr = document.createElement('tr');
+    tr.appendChild(el('td', null, r.repo));
+    var st = document.createElement('td');
+    var ok = r.status !== 'unverified';
+    st.appendChild(badge(ok ? 'ok' : 'bad', t(ok ? 'repoOk' : 'unverified')));
+    tr.appendChild(st);
+    tr.appendChild(el('td', 'num', String(r.merged30 || 0) + (r.merged30_capped ? '+' : '')));
+    tr.appendChild(el('td', 'num', String(r.issues_scanned || 0)));
+    tr.appendChild(el('td', 'num', String(r.actionable || 0)));
+    tr.appendChild(el('td', 'num', String(r.skipped || 0)));
+    return tr;
+  }
+
+  function renderDiscover() {
+    var rep = lastDiscover || {};
+    var issues = Array.isArray(rep.issues) ? rep.issues : [];
+    var skipped = Array.isArray(rep.skipped) ? rep.skipped : [];
+    var repos = Array.isArray(rep.repos) ? rep.repos : [];
+    var errors = Array.isArray(rep.errors) ? rep.errors : [];
+
+    var skippedCount = 0, unverified = 0;
+    skipped.forEach(function (f) {
+      if (f.status === 'unverified') unverified++;
+      else skippedCount++;
+    });
+    var summary = [t('discoverSummary', { a: issues.length, s: skippedCount, u: unverified, r: repos.length })];
+    var labels = rep.options && Array.isArray(rep.options.labels) ? rep.options.labels : [];
+    var labelText = labels.join(', ');
+    if (labels.length) summary.push(t('discoverLabels', { v: labelText }));
+    discoverSummaryEl.textContent = summary.join(' · ');
+
+    var when = rep.generated_at ? new Date(rep.generated_at) : null;
+    discoverUpdatedEl.textContent = when && !isNaN(when.getTime())
+      ? t('updated', { time: relTime(when, Date.now()) })
+      : '';
+
+    discoverErrorsEl.replaceChildren();
+    if (errors.length) {
+      discoverErrorsEl.appendChild(el('span', 'failed-label', t('discoverRepoErrors', { n: errors.length })));
+      var ul = el('ul', 'failed-list');
+      errors.forEach(function (e) {
+        var li = el('li');
+        li.appendChild(el('strong', null, e.repo));
+        li.appendChild(document.createTextNode(': ' + String(e.error || '')));
+        ul.appendChild(li);
+      });
+      discoverErrorsEl.appendChild(ul);
+      discoverErrorsEl.hidden = false;
+    } else {
+      discoverErrorsEl.hidden = true;
+    }
+
+    discoverListEl.replaceChildren();
+    issues.forEach(function (f) { discoverListEl.appendChild(discoverCard(f)); });
+    discoverEmptyEl.hidden = !(discoverLoaded && issues.length === 0 && !(rep.error));
+
+    discoverRepoRowsEl.replaceChildren();
+    repos.forEach(function (r) { discoverRepoRowsEl.appendChild(discoverRepoRow(r)); });
+  }
+
   // showBanner remembers its key so a language switch can re-render the text.
   function showBanner(key, params) {
     lastBanner = [key, params];
@@ -831,32 +1062,42 @@ a.check-name:hover { text-decoration: underline; color: var(--accent); }
 
   function schedule() {
     clearTimeout(pollTimer);
-    // Slight padding so the next poll lands after the server-side TTL.
-    pollTimer = setTimeout(function () { load('/api/status'); }, intervalMs + 250);
+    // Slight padding so the next poll lands after the server-side TTL; the poll
+    // follows the visible view, so a hidden view is never scanned.
+    pollTimer = setTimeout(function () { load(view, false); }, intervalMs + 250);
   }
 
-  function load(url, options) {
+  // load fetches one view. The server caches both responses, so a poll inside
+  // the cache window costs no gh call and a tab switch reuses what it has.
+  function load(target, force) {
     if (busy) return;
     busy = true;
     refreshBtn.disabled = true;
     refreshBtn.textContent = t('refreshing');
     clearTimeout(pollTimer);
-    var init = {
-      method: (options && options.method) || 'GET',
-      cache: 'no-store',
-      headers: { 'Accept': 'application/json' }
-    };
+    var url = VIEW_ENDPOINTS[target];
+    var init = { method: 'GET', cache: 'no-store', headers: { 'Accept': 'application/json' } };
+    if (force && target === 'status') {
+      url = '/api/refresh';
+      init.method = 'POST';
+    } else if (force) {
+      url += '?refresh=1';
+    }
     fetch(url, init)
       .then(function (res) {
+        if (target === 'discover' && res.status === 404) throw errKey('discoverDisabled');
         return res.json().catch(function () {
           throw errKey('invalidResponse', { status: res.status });
         });
       })
-      .then(apply)
+      .then(function (data) {
+        if (target === 'discover') applyDiscover(data);
+        else apply(data);
+      })
       .catch(function (err) {
         if (err && err.key) showBanner(err.key, err.params);
         else showBanner('unreachable', { err: err && err.message ? err.message : String(err) });
-        if (!hasLoaded) {
+        if (!hasLoaded && target === 'status') {
           renderChips({});
           emptyEl.hidden = true;
         }
@@ -870,7 +1111,7 @@ a.check-name:hover { text-decoration: underline; color: var(--accent); }
   }
 
   refreshBtn.addEventListener('click', function () {
-    load('/api/refresh', { method: 'POST' });
+    load(view, true);
   });
 
   for (var b = 0; b < langBtns.length; b++) {
@@ -886,10 +1127,16 @@ a.check-name:hover { text-decoration: underline; color: var(--accent); }
     });
   }
 
+  for (var tab = 0; tab < tabBtns.length; tab++) {
+    tabBtns[tab].addEventListener('click', function () {
+      setView(this.getAttribute('data-view'));
+    });
+  }
+
   applyLang(detectLang());
 
   setInterval(tick, 1000);
-  load('/api/status');
+  load('status', false);
 })();
 </script>
 </body>

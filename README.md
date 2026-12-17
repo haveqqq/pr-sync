@@ -24,7 +24,7 @@ GOPROXY=https://goproxy.cn,direct GOSUMDB=sum.golang.google.cn \
 go install github.com/haveqqq/pr-sync/cmd/pr-sync@latest
 ```
 
-Requires `gh auth login` to have been run. `pr-sync status` and `pr-sync ui` are read-only.
+Requires `gh auth login` to have been run. `pr-sync status`, `pr-sync discover` and `pr-sync ui` are read-only.
 
 ## status
 
@@ -164,10 +164,84 @@ The activity fields come from one batched GraphQL request (`gh api graphql`)
 per 20 PRs, not one request per PR; when that request fails the fields stay
 empty and nothing else changes — it is enrichment, not part of the verdict.
 
+## discover
+
+```
+pr-sync discover [--repos FILE] [--label L1,L2] [--limit N] [--json] [--no-color]
+```
+
+Finds issues worth claiming across a list of watched repositories. For every
+repository in `--repos` (default `repos.txt`, one `owner/name` per line, `#`
+starts a comment) it reads the newest open issues (`--limit`, default 30,
+`sort:updated-desc`), counts the pull requests merged in the last 30 days
+through the search API, and classifies each issue:
+
+- **claimed** — it has an assignee, or one of its comments contains the
+  `/claim` token (case-insensitive, not adjacent to letters, digits or `_`, so
+  `/claimed`, `/claiming` and `example.com/claim` are not claims);
+- **linked PR** — its timeline has a `cross-referenced` event pointing at a
+  pull request (a cross-referenced plain issue does not count);
+- **actionable** — neither of the above.
+
+Actionable issues are ranked by merged PRs in the last 30 days (`MERGED30`,
+capped at the search API's 1,000-result window), ties broken by the most recent
+update, then repository and number. `--label` may be repeated and take
+comma-separated lists; an issue matches when it carries ANY of the labels.
+
+```
+$ pr-sync discover --repos repos.txt
+REPO#NUM          AGE   COMMENTS  MERGED30  LABELS             TITLE                     REASON
+acme/widgets#12   3h    4         12        good-first-issue   panel: sort chips         unclaimed; no linked PR; 12 merged PRs in 30d; updated 3h ago
+acme/widgets#11   2d    4         5         help-wanted        docs: retry policy        unclaimed; no linked PR; 5 merged PRs in 30d; updated 2d ago
+```
+
+Columns are `REPO#NUM / AGE / COMMENTS / MERGED30 / LABELS / TITLE / REASON`;
+the summary line below the table counts actionable, skipped, unverified issues
+and unverified repositories.
+
+`--json` prints the structured report instead of the table. The field names are
+issue-radar's, so an existing consumer keeps working:
+
+| field | meaning |
+|-------|---------|
+| `generated_at`, `options` | scan time and the echoed `labels` / `limit` / `window_days` |
+| `repos[]` | per repository: `status` (`ok` / `unverified`), `merged30`, `merged30_capped`, `issues_scanned`, `actionable`, `skipped`, `unverified_issues`, `error` |
+| `issues[]` | actionable findings, ranked: `rank`, `repo`, `number`, `title`, `url`, `comments`, `comments_truncated`, `labels`, `assignees`, `merged30`, `score`, `reason`, `reasons`, `updated_at` |
+| `skipped[]` | filtered findings, with `claimed`, `claim_source` (`assignee` / `/claim`), `claimed_by`, `has_linked_pr`, `linked_prs[]` (`repo`, `number`, `title`, `url`, `state`, `merged`) |
+| `errors[]` | repository-level failures as `{repo, error}` |
+
+A failing repository (404, rate limit, broken timeline) is isolated: it becomes
+`unverified` in `repos` and `errors`, the rest of the scan finishes, and the
+exit code stays 0, so one bad entry never hides the others. A single issue
+whose timeline cannot be read is listed as `unverified` in `skipped`.
+
+Cost: one `search/issues` call and one `issue list` call per repository (one
+more issue list per extra label), plus one timeline request per issue
+inspected. Everything is read-only and goes through your local `gh`.
+
+### Migrating from issue-radar
+
+`issue-radar`'s scan now lives here; that repository keeps its tags and
+releases and no longer gets new features.
+
+| issue-radar | pr-sync |
+|-------------|---------|
+| `issue-radar scan --repos FILE ...` | `pr-sync discover --repos FILE ...` |
+| `issue-radar scan --json` | `pr-sync discover --json` |
+| `issue-radar ui --repos FILE` | `pr-sync ui --repos FILE` |
+| `GET /api/report` | `GET /api/discover` |
+| `POST /api/refresh` | `GET /api/discover?refresh=1` |
+
+Flag names, the `repos.txt` format and the JSON keys are unchanged; `--repos`
+keeps its `repos.txt` default and `--label` / `--limit` mean the same. The only
+differences are the command name and the panel: discover is a tab in the
+pr-sync panel next to the pull-request list instead of a separate page.
+
 ## ui
 
 ```
 pr-sync ui [--port 8787] [--host 127.0.0.1] [--limit 50] [--interval 30s]
+            [--repos FILE] [--label L1,L2] [--discover-limit 30]
 ```
 
 A local, read-only web panel over the same collection as `status`. It binds
@@ -213,6 +287,19 @@ pr-sync ui: http://127.0.0.1:8787 (limit 50, interval 30s) - Ctrl+C to stop
   `/api/status` answers `502` with `{"error": "..."}` and the page shows the
   error; an empty result is `{"prs": []}` with an empty state. A failed
   attempt is cached for `--interval` too, so a broken `gh` is not hammered.
+- A second tab, **Discover issues**, shows the `discover` scan: actionable
+  issue cards (rank order, latest update, comment and merged-30 badges, labels
+  and the reason line), the repositories that could not be scanned, and a
+  per-repository table (`status`, `merged30`, scanned / actionable / skipped).
+  `GET /api/discover` serves that report with the same JSON as
+  `discover --json`; `GET /api/discover?refresh=1` forces a fresh scan. The
+  scan is fetched the first time the tab is opened, never on page load, and its
+  cache is separate from the PR collection (`DiscoverInterval`, 5 minutes by
+  default), so leaving the tab open does not hammer the GitHub API.
+  `--repos` picks the repository list (default `repos.txt`), `--label` and
+  `--discover-limit` mirror `discover`. A missing `repos.txt` only disables
+  this tab (the startup line says `discover off`); everything else keeps
+  working.
 - `--limit` has the same meaning as in `status`; `--host` / `--port` choose the
   listener (`--port 0` picks a free port). Collection is bounded by an internal
   timeout and every request has its own timeout.
@@ -390,6 +477,11 @@ local path with `url.*.insteadOf`, so a mistaken push cannot leave the machine.
 - The `ui` API exposes the same per-PR data as `status` (plus `head_branch`
   and `checks`); CI details come from the same `statusCheckRollup`, so a PR
   whose lookup failed has no checks to expand.
+- `discover` reads one timeline page (100 events) per issue and the first
+  comment page (100) from `gh issue list`: a `/claim` or a linked PR beyond
+  those pages is invisible, and the 30-day merged count stops being verifiable
+  above the search API's 1,000-result window (`merged30_capped`, shown as
+  `1000+`).
 
 ## Tests
 
@@ -427,3 +519,9 @@ Integration (temporary repos and bare remotes only):
 | `TestCheckout*` | a real clone with `refs/pull/1/head`: fetched and checked out on `pr-1`, an existing `pr-1` updated instead of duplicated, dirty tree refused with no stash and no branch created, `upstream` fallback, missing ref keeps the git stderr, `--path` skips the search |
 | `TestLocateRepo*` / `TestPRBranchName` / `TestLoadConfig` / `TestParseRefOrURL` | case-insensitive search, non-git directories ignored, two matches want `--path`, nothing found lists the roots; branch naming; optional config; PR URL form |
 | `TestRunCheckout*` | CLI `--json` shape (four fields, pure stdout) and the refusal exit codes |
+| `TestHasClaim` / `TestDiscoverFiltersAndSorts` / `TestDiscoverLabelQueriesMergeAndCap` | `/claim` token rules, claim by assignee or comment, linked-PR detection, merged30 ranking, label queries merged and capped |
+| `TestDiscoverRepoFailureIsUnverified` / `TestDiscoverTimelineFailureMarksIssueUnverified` / `TestDiscoverMerged30SearchCap` / `TestDiscoverEmptyRepoResultSlicesAreNonNil` | repository-level isolation, per-issue unverified on a broken timeline, `1000+` cap, `[]` not `null` |
+| `TestDiscoverJSONFieldCompatibility` / `TestDiscoverFieldValuesMatchIssueRadar` | the JSON keys and values issue-radar consumers rely on |
+| `TestRunDiscoverTable` / `UnverifiedRepoIsIsolated` / `EmptyResult` / `LabelsAndLimit` / `JSONKeepsIssueRadarFields` / `UsageErrors` | CLI table and JSON, label dedupe, isolation, exit codes |
+| `TestDiscoverViewIsWired` / `TestDiscoverJSONServesIssueRadarReport` / `TestDiscoverUsesItsOwnInterval` / `TestDiscoverAndStatusCachesAreIndependent` / `TestDiscoverUnavailableIsNotFound` / `TestDiscoverRouteIsGetOnly` / `TestDiscoverTimeoutKeepsJSONShape` | panel tab and `/api/discover`: report shape, cache per interval, forced refresh, 404 when disabled, GET-only, timeout body |
+| `TestRunUIWiresTheDiscoverView` | the real CLI server serves `/api/discover` from a repository file and refreshes it |

@@ -23,16 +23,27 @@ func TestParseUIFlagsDefaults(t *testing.T) {
 	if opts.Host != "127.0.0.1" || opts.Port != 8787 || opts.Limit != 50 || opts.Interval != 30*time.Second {
 		t.Fatalf("defaults = %+v", opts)
 	}
+	// The discover view defaults to repos.txt; a missing file just disables it.
+	if opts.ReposPath != "repos.txt" || opts.DiscoverLimit != 30 || len(opts.Labels) != 0 {
+		t.Fatalf("discover defaults = %+v", opts)
+	}
 }
 
 func TestParseUIFlagsCustom(t *testing.T) {
 	var errOut bytes.Buffer
-	opts, err := parseUIFlags([]string{"--host", "0.0.0.0", "--port", "9000", "--limit", "7", "--interval", "5s"}, &errOut)
+	opts, err := parseUIFlags([]string{"--host", "0.0.0.0", "--port", "9000", "--limit", "7", "--interval", "5s",
+		"--repos", "watch.txt", "--label", "good-first-issue,help-wanted", "--discover-limit", "9"}, &errOut)
 	if err != nil {
 		t.Fatalf("parseUIFlags: %v\n%s", err, errOut.String())
 	}
 	if opts.Host != "0.0.0.0" || opts.Port != 9000 || opts.Limit != 7 || opts.Interval != 5*time.Second {
 		t.Fatalf("opts = %+v", opts)
+	}
+	if opts.ReposPath != "watch.txt" || opts.DiscoverLimit != 9 {
+		t.Fatalf("discover opts = %+v", opts)
+	}
+	if got := strings.Join(opts.Labels, ","); got != "good-first-issue,help-wanted" {
+		t.Fatalf("labels = %q", got)
 	}
 }
 
@@ -46,6 +57,8 @@ func TestParseUIFlagsErrorsExitUsage(t *testing.T) {
 		{"--interval", "0s"},
 		{"--interval", "-5s"},
 		{"--host", ""},
+		{"--discover-limit", "0"},
+		{"--discover-limit", "-2"},
 		{"extra"},
 	}
 	for _, args := range cases {
@@ -192,6 +205,122 @@ func TestRunUIServesCachesRefreshesAndShutsDown(t *testing.T) {
 	}
 	if errOut.Len() != 0 {
 		t.Fatalf("stderr = %s", errOut.String())
+	}
+	pr.Close()
+}
+
+// TestRunUIWiresTheDiscoverView runs the real HTTP server with a repository
+// list and a fake gh: the discover route serves issue-radar's report shape,
+// caches it inside --interval, and refreshes on demand.
+func TestRunUIWiresTheDiscoverView(t *testing.T) {
+	disc := &fakeDiscoverGH{
+		merged: map[string]int{"acme/widgets": 3},
+		issues: map[string]string{"acme/widgets": issueListJSON(
+			fxIssue{number: 5, title: "actionable issue", updatedAt: "2026-12-16T10:00:00Z"},
+			fxIssue{number: 6, title: "claimed issue", assignees: []string{"alice"}, updatedAt: "2026-12-16T09:00:00Z"},
+		)},
+	}
+	base := statusGH(t, []string{"1"})
+	swapGH(t, func(args ...string) ([]byte, error) {
+		joined := strings.Join(args, " ")
+		if len(args) > 0 && args[0] == "issue" || strings.Contains(joined, "search/issues") || strings.Contains(joined, "/timeline?") {
+			return disc.fn(args...)
+		}
+		return base(args...)
+	})
+	scans := func() int {
+		n := 0
+		for _, c := range disc.calls {
+			if strings.Contains(c, "search/issues") {
+				n++
+			}
+		}
+		return n
+	}
+
+	reposPath := writeRepos(t, "acme/widgets")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	pr, pw := io.Pipe()
+	var errOut bytes.Buffer
+	codeCh := make(chan int, 1)
+	go func() {
+		codeCh <- runUI(ctx, []string{"--port", "0", "--interval", "1m", "--repos", reposPath}, pw, &errOut)
+	}()
+
+	line, err := bufio.NewReader(pr).ReadString('\n')
+	if err != nil {
+		t.Fatalf("read startup line: %v", err)
+	}
+	if !strings.Contains(line, "discover "+reposPath) {
+		t.Fatalf("startup line does not advertise the discover view: %q", line)
+	}
+	baseURL := regexp.MustCompile(`http://[^\s]+`).FindString(line)
+
+	get := func(path string) (int, []byte) {
+		t.Helper()
+		resp, err := http.Get(baseURL + path)
+		if err != nil {
+			t.Fatalf("GET %s: %v", path, err)
+		}
+		defer resp.Body.Close()
+		b, err := io.ReadAll(resp.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp.StatusCode, b
+	}
+
+	code, raw := get("/api/discover")
+	if code != http.StatusOK {
+		t.Fatalf("GET /api/discover = %d\n%s", code, raw)
+	}
+	var body struct {
+		GeneratedAt string `json:"generated_at"`
+		Repos       []struct {
+			Repo     string `json:"repo"`
+			Merged30 int    `json:"merged30"`
+		} `json:"repos"`
+		Issues []struct {
+			Number int `json:"number"`
+			Rank   int `json:"rank"`
+		} `json:"issues"`
+		Skipped []struct {
+			Number int `json:"number"`
+		} `json:"skipped"`
+	}
+	if err := json.Unmarshal(raw, &body); err != nil {
+		t.Fatalf("invalid JSON: %v\n%s", err, raw)
+	}
+	if body.GeneratedAt == "" || len(body.Repos) != 1 || body.Repos[0].Merged30 != 3 {
+		t.Fatalf("report = %+v", body)
+	}
+	if len(body.Issues) != 1 || body.Issues[0].Number != 5 || body.Issues[0].Rank != 1 {
+		t.Fatalf("issues = %+v", body.Issues)
+	}
+	if len(body.Skipped) != 1 || body.Skipped[0].Number != 6 {
+		t.Fatalf("skipped = %+v", body.Skipped)
+	}
+	if scans() != 1 {
+		t.Fatalf("discover scanned %d times, want 1", scans())
+	}
+
+	// Cached inside --interval, refreshed on request.
+	if code, _ := get("/api/discover"); code != http.StatusOK || scans() != 1 {
+		t.Fatalf("cached GET rescanned: code=%d scans=%d", code, scans())
+	}
+	if code, _ := get("/api/discover?refresh=1"); code != http.StatusOK || scans() != 2 {
+		t.Fatalf("forced refresh did not rescan: code=%d scans=%d", code, scans())
+	}
+
+	cancel()
+	select {
+	case code := <-codeCh:
+		if code != exitOK {
+			t.Fatalf("runUI exit = %d, stderr: %s", code, errOut.String())
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("runUI did not shut down after context cancel")
 	}
 	pr.Close()
 }

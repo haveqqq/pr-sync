@@ -19,7 +19,7 @@ GOPROXY=https://goproxy.cn,direct GOSUMDB=sum.golang.google.cn \
 go install github.com/haveqqq/pr-sync/cmd/pr-sync@latest
 ```
 
-需要先执行过 `gh auth login`。`pr-sync status` 与 `pr-sync ui` 都是只读的。
+需要先执行过 `gh auth login`。`pr-sync status`、`pr-sync discover` 与 `pr-sync ui` 都是只读的。
 
 ## status
 
@@ -127,10 +127,77 @@ SQLiteAnything#2     feat(es): 补齐 fuzzy / match_bool_prefi…  ok        non
 
 活动信息来自 `gh api graphql` 的批量查询：每 20 个 PR 一次请求，不是每个 PR 一次；该请求失败时字段留空，其它一切照旧——它只是信息增强，不参与判据。
 
+## discover
+
+```
+pr-sync discover [--repos FILE] [--label L1,L2] [--limit N] [--json] [--no-color]
+```
+
+在关注仓库列表里找值得认领的 issue。对 `--repos`（默认 `repos.txt`，每行一个
+`owner/name`，`#` 起注释）里的每个仓库，它读取最新的 open issue（`--limit`，
+默认 30，`sort:updated-desc`），用 search API 统计近 30 天合并的 PR 数，并把每
+个 issue 归类：
+
+- **已认领**——有 assignee，或某条评论里出现 `/claim` 词元（大小写不敏感，且
+  前后不紧邻字母、数字或 `_`，因此 `/claimed`、`/claiming`、`example.com/claim`
+  都不算）；
+- **有关联 PR**——timeline 里有指向 pull request 的 `cross-referenced` 事件
+  （指向普通 issue 的交叉引用不算）；
+- **可处理**——以上两者都不满足。
+
+可处理 issue 按近 30 天合并数（`MERGED30`，受 search API 1000 条结果窗口限制）
+排序，平局按最近更新时间，再按仓库与编号。`--label` 可重复，也可用逗号分隔多
+个标签；issue 命中其中任意一个标签即算匹配。
+
+```
+$ pr-sync discover --repos repos.txt
+REPO#NUM          AGE   COMMENTS  MERGED30  LABELS             TITLE                     REASON
+acme/widgets#12   3h    4         12        good-first-issue   panel: sort chips         unclaimed; no linked PR; 12 merged PRs in 30d; updated 3h ago
+acme/widgets#11   2d    4         5         help-wanted        docs: retry policy        unclaimed; no linked PR; 5 merged PRs in 30d; updated 2d ago
+```
+
+表格列为 `REPO#NUM / AGE / COMMENTS / MERGED30 / LABELS / TITLE / REASON`；
+表格下方一行汇总「可处理 / 已跳过 / 待核实 issue / 待核实仓库」。
+
+`--json` 输出结构化报告而非表格。字段名保持 issue-radar 的命名，已有消费者
+可直接迁移：
+
+| 字段 | 含义 |
+|------|------|
+| `generated_at`、`options` | 扫描时间与被回显的 `labels` / `limit` / `window_days` |
+| `repos[]` | 每仓库：`status`（`ok` / `unverified`）、`merged30`、`merged30_capped`、`issues_scanned`、`actionable`、`skipped`、`unverified_issues`、`error` |
+| `issues[]` | 可处理项（含排名）：`rank`、`repo`、`number`、`title`、`url`、`comments`、`comments_truncated`、`labels`、`assignees`、`merged30`、`score`、`reason`、`reasons`、`updated_at` |
+| `skipped[]` | 被过滤项，带 `claimed`、`claim_source`（`assignee` / `/claim`）、`claimed_by`、`has_linked_pr`、`linked_prs[]`（`repo`、`number`、`title`、`url`、`state`、`merged`） |
+| `errors[]` | 仓库级失败，形如 `{repo, error}` |
+
+单个仓库失败（404、限流、timeline 坏了）被隔离：它在 `repos` 与 `errors` 里变成
+`unverified`，其余扫描照常完成，退出码仍为 0，一条坏数据不会掩盖其它结果。单个
+issue 的 timeline 读不到时，它会以 `unverified` 出现在 `skipped` 里。
+
+开销：每个仓库 1 次 `search/issues` + 1 次 `issue list`（每多一个标签多一次
+issue list），每个被检查的 issue 1 次 timeline 请求。全程只读，走你本机的 `gh`。
+
+### 从 issue-radar 迁移
+
+issue-radar 的扫描能力已并入这里；那个仓库保留原有 tag 与 release，不再加新功能。
+
+| issue-radar | pr-sync |
+|-------------|---------|
+| `issue-radar scan --repos FILE ...` | `pr-sync discover --repos FILE ...` |
+| `issue-radar scan --json` | `pr-sync discover --json` |
+| `issue-radar ui --repos FILE` | `pr-sync ui --repos FILE` |
+| `GET /api/report` | `GET /api/discover` |
+| `POST /api/refresh` | `GET /api/discover?refresh=1` |
+
+参数名、`repos.txt` 格式、JSON 字段均未变；`--repos` 默认仍是 `repos.txt`，
+`--label` / `--limit` 语义相同。差别只有命令名与面板形态：discover 现在是
+pr-sync 面板里与 PR 列表并列的一个页签，而不是单独一个页面。
+
 ## ui
 
 ```
 pr-sync ui [--port 8787] [--host 127.0.0.1] [--limit 50] [--interval 30s]
+            [--repos FILE] [--label L1,L2] [--discover-limit 30]
 ```
 
 在 `status` 同一份采集结果之上提供一个本地只读面板。默认只绑定回环地址，启动时打印可直接点开的地址：
@@ -147,6 +214,7 @@ pr-sync ui: http://127.0.0.1:8787 (limit 50, interval 30s) - Ctrl+C to stop
 - 页面每隔 `--interval` 轮询 `/api/status`，显示上次更新时间，跟随 `prefers-color-scheme` 深浅色，窄屏可用。
 - 中英双语：右上角的 中文 / EN 切换会就地重渲染全部文案（标题、chips、徽章、tooltip、空态、错误条），不重新请求接口，并把选择记在 `localStorage`。首次访问按浏览器语言决定（中文→中文，其余→英文），同时同步 `<html lang>`。文案表以 JSON 内嵌在页面里，仍然零额外请求、零依赖。
 - PR 列表拉取失败（例如 `gh` 未登录）时，`/api/status` 返回 `502` 与 `{"error": "..."}`，页面显示错误；空结果返回 `{"prs": []}` 并显示空态。失败的采集在 `--interval` 内同样被缓存，避免反复打爆 `gh`。
+- 第二个页签 **发现 issue** 展示 `discover` 扫描：可处理 issue 卡片（按排名顺序，带更新时间、评论数与近 30 天合并徽章、标签与原因行）、扫描失败的仓库，以及一张逐仓库表（`status`、`merged30`、已扫描 / 可处理 / 已跳过）。`GET /api/discover` 返回与 `discover --json` 相同的报告；`GET /api/discover?refresh=1` 强制重新扫描。扫描只在首次打开该页签时触发，页面加载时不会执行；它的缓存与 PR 采集分开（`DiscoverInterval`，默认 5 分钟），所以页签长开也不会反复打 GitHub API。`--repos` 指定仓库列表（默认 `repos.txt`），`--label` 与 `--discover-limit` 对应 `discover`。缺 `repos.txt` 只关掉这个页签（启动行显示 `discover off`），其余功能照旧。
 - `--limit` 语义与 `status` 相同；`--host` / `--port` 指定监听地址（`--port 0` 自动选空闲端口）。采集有内部超时上限，每个请求也有自己的超时。
 - 不做登录鉴权、多用户或任何 PR 操作，设计上只应在回环地址使用。Ctrl+C 优雅退出。
 
@@ -273,6 +341,7 @@ pr-sync sync-fork [--repo PATH] [--branch BRANCH] [--dry-run] [--yes]
 - `status` 无缓存：每次运行花费 `1 + 2N + ceil(N/20)` 次 gh 调用（列表 1 次、每个 PR 两次 PR/compare、每 20 个 PR 一次批量 GraphQL 取最后评论/评审）；`ui` 会把最近一次采集结果缓存 `--interval`，期间页面与 API 请求不再产生 gh 调用。
 - `checkout` 按目录名找 clone：磁盘上改过名的 clone 需要 `--path`。它不校验 PR 是否 open，只取 head——不取 base、不推送、不 rebase。
 - `ui` 返回与 `status` 相同的逐 PR 数据（外加 `head_branch` 与 `checks`）；CI 明细来自同一份 `statusCheckRollup`，查询失败的 PR 没有 checks 可展开。
+- `discover` 每个 issue 只读一页 timeline（100 个事件）与 `gh issue list` 附带的首页评论（100 条）：超出一页的 `/claim` 或关联 PR 看不到；近 30 天合并数在超过 search API 1000 条结果窗口后不再可验证（`merged30_capped`，表格显示 `1000+`）。
 
 ## 测试
 
@@ -308,3 +377,9 @@ gofmt -l . && go vet ./...
 | `TestCheckout*` | 真实 clone + `refs/pull/1/head`：fetch 后检出到 `pr-1`；已有 `pr-1` 被更新而非重复创建；脏工作区被拒绝且不 stash、不建分支；`upstream` 兜底；缺 ref 保留 git stderr；`--path` 跳过搜索 |
 | `TestLocateRepo*` / `TestPRBranchName` / `TestLoadConfig` / `TestParseRefOrURL` | 大小写不敏感搜索、非 git 目录忽略、两个候选要求 `--path`、找不到时列出根目录；分支命名；可选配置；PR URL 形式 |
 | `TestRunCheckout*` | CLI `--json` 形状（四个字段、stdout 纯净）与拒绝路径退出码 |
+| `TestHasClaim` / `TestDiscoverFiltersAndSorts` / `TestDiscoverLabelQueriesMergeAndCap` | `/claim` 词元规则、assignee 与评论认领、关联 PR 识别、merged30 排序、多标签查询合并与截断 |
+| `TestDiscoverRepoFailureIsUnverified` / `TestDiscoverTimelineFailureMarksIssueUnverified` / `TestDiscoverMerged30SearchCap` / `TestDiscoverEmptyRepoResultSlicesAreNonNil` | 仓库级错误隔离、timeline 失败的单 issue 待核实、`1000+` 上限、`[]` 而非 `null` |
+| `TestDiscoverJSONFieldCompatibility` / `TestDiscoverFieldValuesMatchIssueRadar` | issue-radar 消费者依赖的 JSON 键与取值 |
+| `TestRunDiscoverTable` / `UnverifiedRepoIsIsolated` / `EmptyResult` / `LabelsAndLimit` / `JSONKeepsIssueRadarFields` / `UsageErrors` | CLI 表格与 JSON、标签去重、错误隔离、退出码 |
+| `TestDiscoverViewIsWired` / `TestDiscoverJSONServesIssueRadarReport` / `TestDiscoverUsesItsOwnInterval` / `TestDiscoverAndStatusCachesAreIndependent` / `TestDiscoverUnavailableIsNotFound` / `TestDiscoverRouteIsGetOnly` / `TestDiscoverTimeoutKeepsJSONShape` | 面板页签与 `/api/discover`：报告形状、按 interval 缓存、强制刷新、未启用时 404、仅 GET、超时响应体 |
+| `TestRunUIWiresTheDiscoverView` | 真实 CLI 服务从仓库文件提供 `/api/discover` 并可强制刷新 |

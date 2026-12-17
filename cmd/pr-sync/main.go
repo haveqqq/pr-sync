@@ -25,7 +25,8 @@ const usage = `pr-sync — keep your open pull requests healthy
 
 usage:
   pr-sync status   [--json] [--limit N] [--no-color]
-  pr-sync ui       [--port N] [--host HOST] [--limit N] [--interval 30s]
+  pr-sync discover [--repos FILE] [--label L1,L2] [--limit N] [--json] [--no-color]
+  pr-sync ui       [--port N] [--host HOST] [--limit N] [--interval 30s] [--repos FILE]
   pr-sync checkout <owner/repo#n> [--repos-root DIR] [--path DIR] [--json]
   pr-sync rebase   <owner/repo#n> [--repo PATH] [--dry-run] [--yes]
   pr-sync sync-fork [--repo PATH] [--branch BRANCH] [--dry-run] [--yes]
@@ -58,6 +59,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 	switch args[0] {
 	case "status":
 		return runStatus(ctx, args[1:], stdout, stderr)
+	case "discover":
+		return runDiscover(ctx, args[1:], stdout, stderr)
 	case "ui":
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
@@ -213,10 +216,13 @@ func lastActivity(r core.Row, now time.Time) string {
 // ---------- ui ----------
 
 type uiOptions struct {
-	Host     string
-	Port     int
-	Limit    int
-	Interval time.Duration
+	Host          string
+	Port          int
+	Limit         int
+	Interval      time.Duration
+	ReposPath     string
+	Labels        labelList
+	DiscoverLimit int
 }
 
 func parseUIFlags(args []string, stderr io.Writer) (uiOptions, error) {
@@ -226,6 +232,10 @@ func parseUIFlags(args []string, stderr io.Writer) (uiOptions, error) {
 	port := fs.Int("port", 8787, "port to listen on (0 picks a free port)")
 	limit := fs.Int("limit", 50, "maximum number of open PRs to inspect")
 	interval := fs.Duration("interval", 30*time.Second, "cache lifetime and page auto-refresh interval")
+	reposPath := fs.String("repos", "repos.txt", "repository list for the discover view (missing file disables it)")
+	var labels labelList
+	fs.Var(&labels, "label", "comma-separated labels for the discover view; an issue matches if it has ANY of them")
+	discoverLimit := fs.Int("discover-limit", 30, "max open issues per repository in the discover view")
 	pos, err := parsePermuted(fs, args)
 	if err != nil {
 		return uiOptions{}, err
@@ -250,7 +260,14 @@ func parseUIFlags(args []string, stderr io.Writer) (uiOptions, error) {
 		fmt.Fprintf(stderr, "error: --interval must be positive, got %s\n", *interval)
 		return uiOptions{}, errors.New("non-positive interval")
 	}
-	return uiOptions{Host: *host, Port: *port, Limit: *limit, Interval: *interval}, nil
+	if *discoverLimit < 1 {
+		fmt.Fprintf(stderr, "error: --discover-limit must be >= 1, got %d\n", *discoverLimit)
+		return uiOptions{}, errors.New("non-positive discover limit")
+	}
+	return uiOptions{
+		Host: *host, Port: *port, Limit: *limit, Interval: *interval,
+		ReposPath: *reposPath, Labels: labels, DiscoverLimit: *discoverLimit,
+	}, nil
 }
 
 func runUI(ctx context.Context, args []string, stdout, stderr io.Writer) int {
@@ -265,10 +282,26 @@ func runUI(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return exitFailed
 	}
 
+	// The discover view needs a repository list; a missing one only disables
+	// that view, so `pr-sync ui` keeps working exactly as before. The startup
+	// line says which happened, keeping stderr for real failures.
+	var discover ui.Discoverer
+	repos, reposErr := core.LoadRepos(opts.ReposPath)
+	if reposErr == nil {
+		discover = func(ctx context.Context) core.Report {
+			return core.Discover(ctx, ghRunner, repos, core.DiscoverOptions{
+				Labels: []string(opts.Labels),
+				Limit:  opts.DiscoverLimit,
+				Now:    time.Now(),
+			})
+		}
+	}
+
 	srv := ui.NewServer(ui.Options{
 		Collect: func(ctx context.Context) (core.Collection, error) {
 			return core.Collect(ctx, ghRunner, core.CollectOptions{Limit: opts.Limit, Now: time.Now()})
 		},
+		Discover: discover,
 		Interval: opts.Interval,
 	})
 	httpSrv := &http.Server{
@@ -280,7 +313,11 @@ func runUI(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	}
 
 	url := "http://" + clickableAddr(opts.Host, ln.Addr())
-	fmt.Fprintf(stdout, "pr-sync ui: %s (limit %d, interval %s) - Ctrl+C to stop\n", url, opts.Limit, opts.Interval)
+	discoverLine := "discover off"
+	if discover != nil {
+		discoverLine = fmt.Sprintf("discover %s (limit %d)", opts.ReposPath, opts.DiscoverLimit)
+	}
+	fmt.Fprintf(stdout, "pr-sync ui: %s (limit %d, interval %s, %s) - Ctrl+C to stop\n", url, opts.Limit, opts.Interval, discoverLine)
 
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- httpSrv.Serve(ln) }()
